@@ -7,6 +7,50 @@
 对外提供 OpenAI Chat Completions 兼容的 HTTP API，因此任何能调用
 `/v1/chat/completions` 的语音前端或客户端都可以直接接入。
 
+## 用在哪里、怎么用
+
+**一句话：小爱音箱的智能家居语音大脑。** 本项目最初是为刷了 open-xiaoai
+OH2P 固件的小爱音箱写的：音箱端由
+[xiaoai-agent](https://github.com/stevenjoezhang/xiaoai-agent) 负责唤醒、录音、
+ASR 和 TTS，并把识别出的话按 OpenAI Chat Completions 协议发给本路由器；
+路由器判断该走本地规则还是大模型，再经 Home Assistant（HA-MCP）查询或控制
+设备，最后把要播报的内容返回给音箱。
+
+**搭配使用的项目：**
+
+| 角色 | 项目 | 说明 |
+|---|---|---|
+| 音箱端 | open-xiaoai OH2P + xiaoai-agent | 小爱音箱的刷机运行环境与语音 Agent，负责唤醒、ASR、TTS 和调用 LLM；不由本仓库提供 |
+| 家居端 | Home Assistant + HA-MCP | 提供设备、状态和可执行服务；路由器通过 HA-MCP 访问 |
+| 模型端 | DeepSeek API（可选） | 复杂请求兜底、传感器读数润色、联网搜索/抓取；不填 Key 时只走本地规则 |
+| 路由层 | **Home Voice Router（本项目）** | 中文意图、权限校验、确认、工具编排与播报整理 |
+
+**怎么用（概览）：**
+
+1. 在一台常驻的 Mac / Linux / NAS 上按「快速开始」部署本路由器，配置好
+   `config/*.yaml` 和 `settings.json`。
+2. 小爱音箱按 open-xiaoai OH2P 方案刷机，并安装好
+   [xiaoai-agent](https://github.com/stevenjoezhang/xiaoai-agent)。
+3. 在音箱的 `agent.yaml` 里把 LLM 指向路由器：
+   `protocol: open_ai_chat`、`base_url: http://<路由器内网IP>:8770/v1`、
+   `model: home-voice-router`，`api_key` 填路由器 Bearer Token。完整示例见
+   [docs/xiaoai-oh2p.md](docs/xiaoai-oh2p.md)。
+4. 重启音箱 Agent，正常唤醒说话即可。修改规则后可以先用
+   `python main.py --explain '关灯'` 离线确认路由结果。
+
+**限制：**
+
+- 只适用于已刷 open-xiaoai OH2P 的小爱音箱，或任意支持 OpenAI Chat
+  Completions 的语音前端/客户端；**官方原版小爱音箱不能直接使用**。
+- 需要自备 Home Assistant 和 HA-MCP；设备控制经 HA 完成，不直接调用小米云。
+- 中文优先：意图短语、提示词和示例配置都是中文，需按自家设备、实体和区域修改。
+- 需要 DeepSeek API Key 才能使用大模型兜底、自然语言播报润色和联网搜索；
+  不填 Key 时只有本地规则可用。
+- 单住户、单进程设计，同一时间只保留一个待确认操作，重启后丢失；不适合多租户。
+- 面向可信家庭内网，只接受回环/私网地址绑定，不带 TLS 和多用户鉴权。
+- 本仓库不包含小爱固件、刷机镜像、ASR/TTS 服务或厂商二进制；这些由上游项目
+  提供并遵循其各自许可证。
+
 ## 特性
 
 - **OpenAI 兼容 HTTP API** —— ESPHome、Wyoming 包装器、Open WebUI、小爱 OH2P
