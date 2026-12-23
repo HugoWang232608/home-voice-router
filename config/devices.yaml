@@ -1,0 +1,54 @@
+# Demo configuration. Replace model IDs, entity IDs, names, and aliases with
+# values from your own Home Assistant instance before starting the service.
+#
+# `models` maps Home Assistant device model IDs to display names.
+# `bindings` maps the three fast-path roles to real entity IDs in your area.
+models:
+  demo.air_conditioner: 空调
+  demo.water_heater_plug: 热水器插座
+  demo.fan: 风扇
+  demo.smart_speaker: 智能音箱
+  demo.desk_light: 挂灯
+  demo.air_purifier: 空气净化器
+  demo.charging_station: 充电站
+  demo.router: 路由器
+aliases:
+  空气净化器:
+  - 净化器
+  - 空净
+  智能音箱:
+  - 音箱
+  - 音响
+  热水器插座:
+  - 热水器
+  路由器:
+  - 路由器
+  - 路由
+  - WiFi路由器
+  充电站:
+  - 充电站
+  - 桌面充电站
+  挂灯:
+  - 屏幕挂灯
+  - 显示器挂灯
+  - 灯
+  风扇:
+  - 电风扇
+  空调: []
+roles:
+  lamp: 挂灯
+  ac: 空调
+  fan: 风扇
+bindings:
+  lamp: light.example_desk_light
+  ac: climate.example_ac
+  fan: fan.example_fan
+switches:
+  空气净化器: 空气净化器 开关
+  热水器插座: 开关 开关
+ports:
+  充电站:
+  - C1
+  - C2
+  - C3
+  - A

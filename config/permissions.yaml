@@ -1,0 +1,50 @@
+# 与 HA-MCP 可见范围取交集。deny_entities 和 read_only_devices 可进一步收紧权限。
+ha_config: /config
+area_id: demo_home
+area_name: 示例之家
+deny_entities: []
+read_only_devices: []
+excluded_categories:
+- config
+- diagnostic
+outside_words:
+- 客厅
+- 厨房
+- 卫生间
+- 厕所
+- 老家
+- 父母
+- 阳台
+- 楼上
+- 楼下
+- 隔壁
+- 全屋
+- 全家
+- 其他房间
+- 别的房间
+- 卧室
+- 书房
+- 走廊
+- 家外
+- 家以外
+max_reads: 10
+max_writes: 4
+immediate:
+  挂灯:
+  - 'on'
+  - 'off'
+  - brightness
+  风扇:
+  - 'on'
+  - 'off'
+  空调:
+  - 'on'
+  - 'off'
+  - temperature
+  - cool
+  - heat
+  - dry
+  - fan_only
+  空气净化器:
+  - 'on'
+  - 'off'

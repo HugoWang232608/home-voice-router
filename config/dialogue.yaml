@@ -1,0 +1,32 @@
+# 结束语按整句匹配。模型提出的写操作必须先确认，默认保留 30 秒。
+stop:
+- 不用了
+- 不需要了
+- 没事了
+- 没事儿了
+- 不用帮忙了
+- 就这样
+- 先这样
+- 结束对话
+- 结束会话
+- 停止对话
+- 退出对话
+- 拜拜
+- 再见
+- 别听了
+- 不用再听了
+- 没问题了
+- 算了
+cancel:
+- 取消
+- 取消操作
+- 别执行
+- 不要执行
+confirm: 确认执行
+confirmation_seconds: 30
+history_chars: 1500
+goodbye: 好的。
+cancelled: 好的，已取消。
+model: deepseek-flash
+max_tokens: 450
+web_search: true
