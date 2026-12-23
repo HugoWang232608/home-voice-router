@@ -7,9 +7,7 @@
 对外提供 OpenAI Chat Completions 兼容的 HTTP API，因此任何能调用
 `/v1/chat/completions` 的语音前端或客户端都可以直接接入。
 
-## 用在哪里、怎么用
-
-**一句话：小爱音箱的智能家居语音大脑。** 本项目最初是为刷了 open-xiaoai
+本项目最初是为刷了 open-xiaoai
 OH2P 固件的小爱音箱写的：音箱端由
 [xiaoai-agent](https://github.com/stevenjoezhang/xiaoai-agent) 负责唤醒、录音、
 ASR 和 TTS，并把识别出的话按 OpenAI Chat Completions 协议发给本路由器；
