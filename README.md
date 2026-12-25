@@ -256,4 +256,12 @@ It ships with demo configs, no credentials, and 75 offline tests.
 
 ## License
 
-MIT —— 见 [LICENSE](LICENSE)。
+本项目采用 **MIT + No Capture License（MITNC-1.1）**，许可证全文见
+[LICENSE](LICENSE)，协议来源与说明见
+[the-shop/mitnc](https://github.com/the-shop/mitnc)。
+
+- 个人、公司、商业使用、修改、分发和转售在遵守协议的前提下均可进行。
+- `NC` 指 **No Capture**，不是 Creative Commons 的 NonCommercial（禁止商用）。
+- 对满足协议第 2 条定义、限制公开研究或进行不对称 VIP 开放的 AI 实验室及其
+  关联方不予授权。
+- 该协议属于 **source-available**（源码可得），不是 OSI 定义的开源协议。
