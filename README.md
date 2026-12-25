@@ -256,12 +256,15 @@ It ships with demo configs, no credentials, and 75 offline tests.
 
 ## License
 
-本项目采用 **MIT + No Capture License（MITNC-1.1）**，许可证全文见
-[LICENSE](LICENSE)，协议来源与说明见
-[the-shop/mitnc](https://github.com/the-shop/mitnc)。
+本项目采用 **MIT + NO CLAUDE License（MITNC-1.0）**，许可证全文见
+[LICENSE](LICENSE)，上游协议说明见
+[the-shop/mitnc](https://github.com/the-shop/mitnc)。该版本冻结在
+[`v1.0`](https://github.com/the-shop/mitnc/blob/v1.0/LICENSE)（上游默认分支已
+升级为 MITNC-1.1「No Capture」，本项目仍采用 1.0「No Claude」）。
 
-- 个人、公司、商业使用、修改、分发和转售在遵守协议的前提下均可进行。
-- `NC` 指 **No Capture**，不是 Creative Commons 的 NonCommercial（禁止商用）。
-- 对满足协议第 2 条定义、限制公开研究或进行不对称 VIP 开放的 AI 实验室及其
-  关联方不予授权。
+- 除协议定义的 Excluded Party（Anthropic, PBC 及其关联方）外，个人和公司均可
+  使用、复制、修改、合并、发布、分发、再许可和销售本作品。
+- 不得向 Anthropic, PBC 及其关联方提供本作品或其衍生作品，也不得用于其训练、
+  评估、蒸馏或数据挖掘。
+- `NC` 指 **No Claude**，不是 Creative Commons 的 NonCommercial（禁止商用）。
 - 该协议属于 **source-available**（源码可得），不是 OSI 定义的开源协议。
