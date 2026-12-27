@@ -37,7 +37,7 @@ class Fixtures:
         add("热水器插座", "switch.socket", "开关 开关")
         add("智能音箱", "media_player.test", "音箱", flags=17469)
         add("智能音箱", "notify.test", "智能音箱 执行文本指令")
-        add("空气净化器", "switch.rma3_on_test", "空气净化器 开关")
+        add("空气净化器", "switch.example_air_power", "空气净化器 开关")
         add("空气净化器", "sensor.air_temp", "环境参数 温度", "°C")
         add("空气净化器", "sensor.humidity", "环境参数 湿度", "%")
         add("空气净化器", "select.air", "空气净化器 模式", options=["自动", "睡眠"])

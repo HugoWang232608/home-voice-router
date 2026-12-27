@@ -2,9 +2,15 @@
 import os
 import re
 from pathlib import Path
+from zoneinfo import ZoneInfo
 import yaml
 
 ROOT = Path(__file__).resolve().parent
+DATA_DIR = Path.home() / ".local/share/home-voice-router"
+ZONE = ZoneInfo("Asia/Shanghai")
+# Allow upgrades with an existing dialogue.yaml, without modifying it on startup.
+DIALOGUE_DEFAULTS = dict(confirm_writes=True, local_memory=True, web_fast=True,
+                         web_cache_seconds=90, web_timeout_seconds=12)
 
 
 class Invalid(ValueError):
@@ -38,10 +44,12 @@ def words(phrases):
     return "(?:" + "|".join(re.escape(s) for s in sorted(phrases, key=len, reverse=True)) + ")"
 
 
-def read(name, expected):
+def read(name, expected, defaults=None):
     file = ROOT / "config" / (name + ".yaml")
     data = yaml.load(file.read_text(encoding="utf-8"), Loader=UniqueLoader)
     check(isinstance(data, dict), f"{file.name} 需要键值表")
+    if defaults:
+        data = {**defaults, **data}
     differences = set(data) ^ set(expected.split())
     check(not differences, f"{file.name} 检查多余或缺失字段 {differences}")
     return data
@@ -74,7 +82,14 @@ def validate(dev, perms, intents, dialogue):
     check(all(string(perms[k]) for k in ("ha_config", "area_id", "area_name")), "区域或路径为空")
     check(Path(perms["ha_config"]).is_absolute(), "HA 配置目录需要绝对路径")
     check(all(string(dialogue[k]) for k in ("confirm", "model", "goodbye", "cancelled")), "请检查对话参数")
+    check(type(dialogue["confirm_writes"]) is bool, "confirm_writes 应为 true 或 false")
     check(type(dialogue["web_search"]) is bool, "web_search 应为 true 或 false")
+    check(type(dialogue["local_memory"]) is bool, "local_memory 应为 true 或 false")
+    check(type(dialogue["web_fast"]) is bool, "web_fast 应为 true 或 false")
+    check(type(dialogue["web_cache_seconds"]) is int and 0 <= dialogue["web_cache_seconds"] <= 600,
+          "web_cache_seconds 应为 0 到 600 的整数")
+    check(type(dialogue["web_timeout_seconds"]) is int and 3 <= dialogue["web_timeout_seconds"] <= 20,
+          "web_timeout_seconds 应为 3 到 20 的整数")
     check(dialogue["confirm"] not in dialogue["cancel"] + dialogue["stop"], "确认词和取消或结束词冲突")
     for obj, k, limit in [(dialogue, "confirmation_seconds", 300), (dialogue, "history_chars", 12000),
                         (dialogue, "max_tokens", 4096), (perms, "max_reads", 10), (perms, "max_writes", 4)]:
@@ -87,7 +102,8 @@ try:
     if os.getenv("HA_CONFIG_PATH"):
         PERMISSIONS["ha_config"] = os.environ["HA_CONFIG_PATH"]
     INTENTS = read("intents", "power_on power_off modes query_prefixes overview rewrites negative unsupported_lights sensor_queries")
-    DIALOGUE = read("dialogue", "stop cancel confirm confirmation_seconds history_chars goodbye cancelled model max_tokens web_search")
+    DIALOGUE = read("dialogue", "stop cancel confirm confirmation_seconds history_chars goodbye cancelled "
+                    "model max_tokens web_search " + " ".join(DIALOGUE_DEFAULTS), DIALOGUE_DEFAULTS)
     validate(DEVICES, PERMISSIONS, INTENTS, DIALOGUE)
     IDS = DEVICES["bindings"]
     MODES = INTENTS["modes"]

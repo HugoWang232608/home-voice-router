@@ -2,10 +2,13 @@
 import httpx
 from agent.router import Router
 from agent.protocol import completion
-from configuration import Invalid
+from configuration import DIALOGUE, Invalid
+from tools.web import public_query
 
 
 class Preview(Router):
+    preview = True
+
     def __init__(self):
         def blocked(request):
             raise RuntimeError("预览禁止网络请求")
@@ -28,13 +31,17 @@ class Preview(Router):
     async def llm(self, messages, tools):
         names = [t["function"]["name"] if t.get("type") == "function" else t.get("type", "unknown")
                  for t in tools]
-        return {"content": "交给模型判断，可用工具 " + "、".join(names)}
+        if names and names[0] in ("get_weather", "get_current_time"):
+            return {"content": "交给模型判断，音箱声明该工具时使用 " + names[0]}
+        if "web_search" in names and DIALOGUE["web_fast"] and public_query(messages[-1]["content"]):
+            return {"content": "直接联网预览 → web_search 后由模型总结，不开放家居工具"}
+        return {"content": "交给模型判断，" + ("可用工具 " + "、".join(names) if names else "本轮无工具")}
 
 
 async def explain(text):
     try:
-        response = await Preview().turn({"messages": [{"role":"user","content":text}]})
+        native = [{"type": "function", "function": {"name": name}} for name in ("get_weather", "get_current_time")]
+        response = await Preview().turn({"messages": [{"role": "user", "content": text}], "tools": native})
         return response["choices"][0]["message"]["content"]
     except Invalid as exc:
         return str(exc)
-

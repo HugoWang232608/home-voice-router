@@ -11,3 +11,21 @@ venv/
 .coverage
 config/*.local.yaml
 settings.json
+# Private runtime state and deployment files
+*.sqlite*
+*.db
+*.db-*
+*.key
+*.pem
+*.crt
+*.p12
+*.pfx
+*.csr
+agent.yaml
+.storage/
+.ha_mcp/
+backups/
+*.plist
+*.bak
+*.log.*
+phone-qr.png

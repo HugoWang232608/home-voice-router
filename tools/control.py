@@ -1,33 +1,115 @@
-"""逐项复核实体，写入不重试，任一写入结果不明就停止。"""
+"""逐项复核实体，写入只发一次，状态回读有界重试。"""
+import asyncio
 import httpx
-from configuration import Invalid
+from configuration import Invalid, MODES
 from tools import discovery as area
 from tools.mcp import Failure
 from tools.query import report, state
 
+STATE_RESULTS = {
+    "off": ("off", "已关闭"), "play": ("playing", "正在播放"),
+    "pause": ("paused", "已暂停"), "stop": ("idle", "已停止播放"),
+}
+ATTRIBUTES = {
+    "temperature": ("temperature", "目标温度", "度"),
+    "kelvin": ("color_temp_kelvin", "色温", "开尔文"),
+    "speed": ("percentage", "风速", "%"),
+    "effect": ("effect", "效果", ""),
+    "fan_mode": ("fan_mode", "风速", ""),
+    "swing_mode": ("swing_mode", "扫风模式", ""),
+    "preset_mode": ("preset_mode", "预设模式", ""),
+}
 
-async def run(mcp, plan):
-    # Fresh resolution before every call, including previous fast paths and delayed confirmations.
 
-    async def once(q):
-        fresh = area.catalog().get(q.device)
-        if fresh != q.entry:
-            raise Invalid("实体归属或权限已变化，已停止。")
-        if q.op == "status":
-            return report(q, await state(mcp, fresh))
-        await mcp.write(q)
-        return "已发送指令，" + q.label()
+def resolve(action):
+    fresh = area.catalog().get(action.device)
+    if fresh != action.entry:
+        raise Invalid("实体归属或权限已变化，已停止。")
+    return fresh
+
+
+def verified_result(action, row):
+    op, target = action.op, action.value
+    current = row["state"]
+    attrs = row.get("attributes") or {}
+    title = action.entry.title
+    if op == "on":
+        active = {"on"}
+        if action.entry.domain == "climate":
+            active.update(MODES, ("auto", "heat_cool"))
+        if action.entry.domain == "media_player":
+            active.update(("idle", "playing", "paused", "buffering"))
+        return title + "已打开" if current in active else None
+    if op in STATE_RESULTS:
+        expected, message = STATE_RESULTS[op]
+        return title + message if current == expected else None
+    if op in MODES:
+        return title + "已开启" + MODES[op] if current == op else None
+    if op == "select":
+        return f"{title}已设为{target}" if current == target else None
+    if op == "set":
+        return f"{title}已设为{target:g}{action.entry.unit}" if float(current) == target else None
+    if op in ("mute", "oscillate"):
+        field, name = ("is_volume_muted", "静音") if op == "mute" else ("oscillating", "摇头")
+        return title + ("已开启" if target else "已关闭") + name if attrs.get(field) is target else None
+    if action.entry.domain in ("light", "fan") and current != "on":
+        return None
+    if op in ("brightness", "volume"):
+        field, scale, name = ("brightness", 255, "亮度") if op == "brightness" else ("volume_level", 1, "音量")
+        value = attrs.get(field)
+        if type(value) in (float, int) and 0 <= value <= scale and round(value * 100 / scale) == target:
+            return f"{title}{name}已调至{target:g}%"
+        return None
+    if op in ATTRIBUTES:
+        field, name, unit = ATTRIBUTES[op]
+        value = attrs.get(field)
+        if type(value) is not bool and value == target:
+            spoken = f"{target:g}" if type(target) in (int, float) else target
+            return f"{title}{name}已设为{spoken}{unit}"
+    return None
+
+
+async def readback(mcp, action):
+    async with asyncio.timeout(1.5):
+        for delay in (0, 0.15, 0.35):
+            if delay:
+                await asyncio.sleep(delay)
+            fresh = resolve(action)
+            try:
+                row = await state(mcp, fresh)
+            except Failure:
+                continue
+            result = verified_result(action, row)
+            if result:
+                return result
+    raise Failure
+
+
+async def run(mcp, plan, *, strict=False):
     results = []
-    for q in plan:
+    for action in plan:
         try:
-            results.append(await once(q))
+            fresh = resolve(action)
+            if action.op == "status":
+                results.append(report(action, await state(mcp, fresh)))
+                continue
+            await mcp.write(action)
+            if action.op in ("press", "prev", "next"):
+                results.append("已发送指令，" + action.label())
+            else:
+                results.append(await readback(mcp, action))
         except Invalid as exc:
+            if strict:
+                raise
             results.append(str(exc).rstrip("。"))
             break
-        except (Failure, httpx.HTTPError, ValueError, KeyError, AttributeError, IndexError, TypeError, TimeoutError, StopAsyncIteration):
-            if q.op == "status":
-                results.append(q.entry.title + "暂时查不到")
+        except (Failure, httpx.HTTPError, ValueError, KeyError, AttributeError, IndexError, TypeError,
+                TimeoutError, StopAsyncIteration):
+            if strict:
+                raise
+            if action.op == "status":
+                results.append(action.entry.title + "暂时查不到")
             else:
-                results.append(q.entry.title + "的结果未确认，已停止后续操作")
+                results.append(action.entry.title + "的结果未确认，已停止后续操作")
                 break
     return "。".join(results) + "。"

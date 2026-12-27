@@ -1,71 +1,71 @@
 # Home Voice Router
 
-一条介于语音前端与 Home Assistant 之间的智能家居 LLM 路由：常用指令优先走本地
-规则，复杂请求交给大模型；所有设备操作都经过区域权限、能力清单和参数校验，
-写操作必须二次确认。
+用小爱音箱控制 Home Assistant 设备、预约定时任务、查询天气和联网搜索。
+可以在电脑或手机上打开 Web 控制台，查看设备清单、管理任务和偏好、预览指令、检查运行日志。
 
-对外提供 OpenAI Chat Completions 兼容的 HTTP API，因此任何能调用
-`/v1/chat/completions` 的语音前端或客户端都可以直接接入。
+对外提供 OpenAI Chat Completions 兼容的 HTTP API，支持通过
+`/v1/chat/completions` 接入使用 Bearer Token 和非流式请求的语音前端。
 
 本项目最初是为刷了 open-xiaoai
-OH2P 固件的小爱音箱写的：音箱端由
+OH2P 固件的小爱音箱写的。音箱端由
 [xiaoai-agent](https://github.com/stevenjoezhang/xiaoai-agent) 负责唤醒、录音、
-ASR 和 TTS，并把识别出的话按 OpenAI Chat Completions 协议发给本路由器；
+ASR 和 TTS，并把识别出的话按 OpenAI Chat Completions 协议发给本路由器。
 路由器判断该走本地规则还是大模型，再经 Home Assistant（HA-MCP）查询或控制
 设备，最后把要播报的内容返回给音箱。
 
-**搭配使用的项目：**
+## 搭配使用的项目
 
 | 角色 | 项目 | 说明 |
 |---|---|---|
-| 音箱端 | open-xiaoai OH2P + xiaoai-agent | 小爱音箱的刷机运行环境与语音 Agent，负责唤醒、ASR、TTS 和调用 LLM；不由本仓库提供 |
-| 家居端 | Home Assistant + HA-MCP | 提供设备、状态和可执行服务；路由器通过 HA-MCP 访问 |
-| 模型端 | DeepSeek API（可选） | 复杂请求兜底、传感器读数润色、联网搜索/抓取；不填 Key 时只走本地规则 |
+| 音箱端 | open-xiaoai OH2P + xiaoai-agent | 小爱音箱的刷机运行环境与语音 Agent，负责唤醒、ASR、TTS 和调用 LLM。不由本仓库提供 |
+| 家居端 | Home Assistant + HA-MCP | 提供设备、状态和可执行服务。路由器通过 HA-MCP 访问 |
+| 模型端 | DeepSeek API（可选，目前唯一支持的模型服务商） | 复杂请求兜底、传感器读数润色、联网搜索/抓取。不填 Key 时只走本地规则 |
 | 路由层 | **Home Voice Router（本项目）** | 中文意图、权限校验、确认、工具编排与播报整理 |
 
-**怎么用（概览）：**
+## 使用流程
 
 1. 在一台常驻的 Mac / Linux / NAS 上按「快速开始」部署本路由器，配置好
    `config/*.yaml` 和 `settings.json`。
 2. 小爱音箱按 open-xiaoai OH2P 方案刷机，并安装好
    [xiaoai-agent](https://github.com/stevenjoezhang/xiaoai-agent)。
-3. 在音箱的 `agent.yaml` 里把 LLM 指向路由器：
+3. 在音箱的 `agent.yaml` 里配置路由器连接。使用
    `protocol: open_ai_chat`、`base_url: http://<路由器内网IP>:8770/v1`、
    `model: home-voice-router`，`api_key` 填路由器 Bearer Token。完整示例见
    [docs/xiaoai-oh2p.md](docs/xiaoai-oh2p.md)。
 4. 重启音箱 Agent，正常唤醒说话即可。修改规则后可以先用
    `python main.py --explain '关灯'` 离线确认路由结果。
+5. 可选运行 `python admin.py`，在同一台电脑上访问 [Web 控制台](http://127.0.0.1:8771/)。
+   手机访问默认关闭，首次使用请按[后台与手机配对指南](docs/admin.md)操作。
 
-**限制：**
+## 使用限制
 
 - 只适用于已刷 open-xiaoai OH2P 的小爱音箱，或任意支持 OpenAI Chat
-  Completions 的语音前端/客户端；**官方原版小爱音箱不能直接使用**。
-- 需要自备 Home Assistant 和 HA-MCP；设备控制经 HA 完成，不直接调用小米云。
-- 中文优先：意图短语、提示词和示例配置都是中文，需按自家设备、实体和区域修改。
-- 需要 DeepSeek API Key 才能使用大模型兜底、自然语言播报润色和联网搜索；
+  Completions 的语音前端/客户端。**官方原版小爱音箱不能直接使用**。
+- 需要自备 Home Assistant 和 HA-MCP。设备控制经 HA 完成，不直接调用小米云。
+- 意图短语、提示词和示例配置都是中文，需按自家设备、实体和区域修改。
+- 需要 DeepSeek API Key 才能使用大模型兜底、自然语言播报润色和联网搜索。
   不填 Key 时只有本地规则可用。
-- 单住户、单进程设计，同一时间只保留一个待确认操作，重启后丢失；不适合多租户。
-- 面向可信家庭内网，只接受回环/私网地址绑定，不带 TLS 和多用户鉴权。
-- 本仓库不包含小爱固件、刷机镜像、ASR/TTS 服务或厂商二进制；这些由上游项目
+- 单住户、单进程设计，同一时间只保留一个待确认操作，重启后丢失。不适合多租户。
+- 语音 API 使用 HTTP，仅供可信内网使用。手机管理使用独立的 HTTPS 入口。
+  同一实例共享任务、偏好和设备权限，没有独立的家庭成员账号。
+- 本仓库不包含小爱固件、刷机镜像、ASR/TTS 服务或厂商二进制。这些由上游项目
   提供并遵循其各自许可证。
 
-## 特性
+## 试着这样说
 
-- **OpenAI 兼容 HTTP API** —— ESPHome、Wyoming 包装器、Open WebUI、小爱 OH2P
-  等前端都可以指向同一个路由器。
-- **本地快速通道 + 大模型兜底** —— 常见的开关、亮度、温度、状态、设备总览和
-  传感器查询完全不经过模型。
-- **最小权限家居控制** —— 允许区域必须同时满足 HA-MCP 可见范围和本地区域
-  白名单；实体 ID 不出本机。
-- **计划校验与二次确认** —— 模型只能从已发现的能力清单里提出操作；写操作
-  进入短暂确认窗口，执行前再次校验。
-- **自然语言传感器播报** —— 只读传感器组合用 YAML 配置，可润色成 1–2 句
-  中文口语；模型调用失败时回退到原始文本。
-- **联网搜索与网页抓取** —— 可选的本地 `web_search` / `web_fetch` 工具，基于
-  DeepSeek Search / Fetch API，包含工具结果循环处理和播报前的 Markdown 清理。
-- **离线调试** —— `--check`、`--list`、`--explain` 不调用 DeepSeek，也不改变
-  任何设备状态。
-- **离线测试** —— HA-MCP 与模型传输全部 mock，无需真实网络或密钥。
+| 场景 | 示例 | 处理方式 |
+|---|---|---|
+| 设备控制 | “打开空调”“挂灯亮度调到百分之四十” | 先核对权限，写入后尝试回读状态 |
+| 连续对话 | “空调调到 26 度” → “再降半度” | 从最近的用户消息识别目标，再读取 HA 的当前设置 |
+| 定时任务 | “明早八点打开空调”“每周一三五晚上八点开风扇” | 先登记本机任务，到点再核对设备和执行 |
+| 查询和取消 | “有哪些定时任务”“取消一号定时任务” | 可用设备名、时间或编号筛选 |
+| 长期记忆 | “记住我喜欢空调二十六度”“把空调调到我喜欢的温度” | 保存和应用分别触发 |
+| 天气和环境 | “查下天气预报”“房间气候” | 从 HA 读取配置的传感器组合，可选模型润色 |
+| 联网搜索 | “今天有什么科技新闻”“联网查一下 Python 最新稳定版” | 直接检索常见公开问题，其他问题由模型按需调用搜索工具 |
+
+设备控制优先匹配本地规则。复杂请求只向模型提供本轮需要的工具，家居操作和联网搜索分开处理。
+执行计划经过区域、可见性、设备能力和参数校验。默认只有 `permissions.yaml` 的
+`immediate` 列表中的本地动作可跳过语音确认。详见[控制规则与维护](docs/usage.md)。
 
 ## 架构
 
@@ -76,7 +76,8 @@ ASR 和 TTS，并把识别出的话按 OpenAI Chat Completions 协议发给本�
   Home Voice Router（默认端口 8770）
         ├─ 本地意图与传感器规则
         ├─ 权限 + 能力校验
-        ├─ 确认状态（内存中，同一时间只有一个待确认计划）
+        ├─ 短期对话与一次性确认（内存）
+        ├─ 定时调度与显式偏好（SQLite）◄── Web 控制台（可选，独立进程）
         ├─ LLM 规划器（DeepSeek Chat Completions API）
         │    ├─ room_overview / device_info / room_plan 函数工具
         │    ├─ web_search / web_fetch 本地工具
@@ -86,8 +87,9 @@ ASR 和 TTS，并把识别出的话按 OpenAI Chat Completions 协议发给本�
 
 ## 快速开始
 
-依赖：Python 3.11+；一个装好 HA-MCP 集成的 Home Assistant；可选 DeepSeek API
-Key（用于大模型兜底和联网搜索）。
+准备 Python 3.11+、macOS 或 Linux，以及已安装 HA-MCP 的 Home Assistant。
+Router 需要读取 HA 配置目录，并通过本机 `127.0.0.1:9584` 访问 HA-MCP。
+使用大模型或联网功能时再配置 DeepSeek API Key。
 
 ```bash
 git clone https://github.com/HugoWang232608/home-voice-router.git
@@ -99,24 +101,26 @@ pip install -r requirements.txt
 
 ### 1. 配置你的家
 
-仓库自带的 `config/*.yaml` 都是**示例数据**，请按自己的 HA 实例修改：
+仓库自带的 `config/*.yaml` 都是**示例数据**，请按自己的 HA 实例修改。
 
 - `config/devices.yaml` —— 设备型号 ID、显示名、别名、角色绑定
   （`lamp`、`ac`、`fan`）和开关实体名。
 - `config/permissions.yaml` —— `ha_config`、`area_id`、`area_name`、
   `read_only_devices`、`deny_entities`、`outside_words` 及各类上限。
 - `config/intents.yaml` —— 中文短语、同义句改写和 `sensor_queries` 传感器组合。
-- `config/dialogue.yaml` —— 结束/取消语句、确认超时、模型、token 上限和
-  `web_search` 开关。
+- `config/dialogue.yaml` —— 结束语、语音确认、模型、Token 上限、本机记忆和联网搜索。
 
-`ha_config` 默认 `/config`（HA 容器常见路径），也可以不改 YAML 直接覆盖：
+`ha_config` 默认 `/config`（HA 容器常见路径），也可以不改 YAML 直接覆盖。
 
 ```bash
 export HA_CONFIG_PATH=/srv/ha/config
 ```
 
 路由器会在本机读取 HA 注册表和 HA-MCP 的 `entity_visibility.json`，确认实体
-确实在允许区域内、且对 HA-MCP 可见。
+确实在允许区域内、且对 HA-MCP 可见。请确保 HA-MCP 已启用并强制执行可见性限制，
+并将目标区域加入允许列表。暂时没有对应传感器时，从 `sensor_queries` 中删掉未使用的示例组合。
+若全部删除，请保留空映射 `sensor_queries: {}`。
+`--check` 会报告绑定、字段缺失和重名问题。
 
 ### 2. 生成本机密钥
 
@@ -126,7 +130,7 @@ python settings.py
 
 会把路由器 Bearer Token、HA-MCP 私有路径和 DeepSeek API Key 写入
 `~/.config/home-voice-router/settings.json`，权限 `600`。Bearer Token 自动
-生成；不要把 API Key 放进仓库内的文件。
+生成。不要把 API Key 放进仓库内的文件。
 
 ### 3. 本地运行与自检
 
@@ -136,29 +140,51 @@ python main.py --check
 python main.py --list
 python main.py --explain '看下现在有哪些设备开着'
 python main.py --explain '关灯'
+python main.py --explain '明早八点打开空调'
+python main.py --schedules
 
-# 默认只监听回环地址
+# 以下两种启动方式选一种。默认只监听回环地址
 python main.py
 
 # 需要给语音前端使用时，绑定到内网 IPv4 地址
 HOME_VOICE_ROUTER_BIND=192.168.1.10 python main.py
 ```
 
-内置绑定保护只接受回环地址和内网 IPv4 地址；默认端口 `8770`。
+内置绑定保护只接受回环地址和内网 IPv4 地址。默认端口 `8770`。
 
 ### 4. 调用 API
+
+将本机 `settings.json` 中的 `token` 安全地提供给调用端，下面的示例假定它已保存在环境变量
+`HOME_VOICE_ROUTER_TOKEN` 中。示例使用只读请求，地址对应默认的回环监听。
 
 ```bash
 curl -s http://127.0.0.1:8770/v1/chat/completions \
   -H "Authorization: Bearer $HOME_VOICE_ROUTER_TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{"messages":[{"role":"user","content":"关灯"}],"stream":false}'
+  -d '{"messages":[{"role":"user","content":"有哪些设备"}],"stream":false}'
 ```
 
 请求体兼容 OpenAI Chat Completions 的 `messages` 和可选的 `tools`。目前支持
 透传的原生工具为 `get_weather`、`get_current_time` 和 `end_conversation`。
 当需要原生工具时，路由器会返回一条 `tool_calls` 消息，并处理后续
 `role: tool` 请求。
+
+### 5. 可选的 Web 控制台
+
+在项目目录中另开终端，使用相同的虚拟环境、系统用户和 HA 配置目录。
+
+```bash
+source .venv/bin/activate
+python admin.py
+```
+
+| 入口 | 默认地址 | 访问条件 |
+|---|---|---|
+| 语音 API | `http://127.0.0.1:8770/v1` | Router Bearer Token |
+| 本机管理 | `http://127.0.0.1:8771/` | 同一系统用户的本机浏览器，需安装 `lsof` |
+| 手机管理 | `https://<主机私网 IPv4>:8772/` | 配置私网地址、在本机开启、核对证书并配对 |
+
+[后台与手机配对指南](docs/admin.md) 介绍日志接入、常驻服务、修改设置和撤销授权。
 
 ## 配置说明
 
@@ -167,42 +193,32 @@ curl -s http://127.0.0.1:8770/v1/chat/completions \
 | `config/devices.yaml` | 示例设备型号、别名、角色、绑定、开关、接口 |
 | `config/permissions.yaml` | HA 路径、允许区域、禁用/只读实体、区域外词、操作上限 |
 | `config/intents.yaml` | 本地中文短语、设备总览意图、同义句改写、传感器查询组合 |
-| `config/dialogue.yaml` | 结束/取消语句、确认时间、模型、token 上限、联网搜索开关 |
+| `config/dialogue.yaml` | 结束/取消语句、确认策略、模型、本机记忆、联网超时与缓存 |
 | `prompts/system.md` | 大模型行为与工具使用策略 |
 | `prompts/room_plan.md` | 设备计划工具的描述与限制 |
 | `prompts/sensor_speech.md` | 传感器读数转自然口语的提示词 |
 | `~/.config/home-voice-router/settings.json` | 本机运行时 Token、HA-MCP 路径、DeepSeek Key（永不入库） |
 
+已有安装升级时先备份个人 YAML，合并代码后重新安装依赖并执行 `python main.py --check`。
+旧版 `dialogue.yaml` 未填写的新字段会采用[默认值](config/dialogue.yaml)。
+任务和偏好保存在 `~/.local/share/home-voice-router/` 下。详见[控制规则与维护](docs/usage.md)。
+
 ## 联网搜索与网页抓取
 
-在 `config/dialogue.yaml` 中设置 `web_search: true` 后，路由器会暴露两个本地
-函数工具：
+配置 DeepSeek API Key 并启用 `web_search` 后，Router 使用 DeepSeek Search 和 Fetch API。
+`web_search` 最多返回 5 条结果，`web_fetch` 最多截取 4,000 字符。
+普通联网问答最多进行三轮工具调用，同一轮对话中的重复请求复用结果。模型和联网调用可能产生费用。
 
-- `web_search` → `POST https://api.deepseek.com/v1/tools/search`（最多 5 条
-  结果，包含标题/站点/日期/链接/摘要）。
-- `web_fetch` → `POST https://api.deepseek.com/v1/tools/fetch`（抓取网页正文，
-  截断到 4000 字符）。
+`web_fast` 对常见新闻、软件版本问题先检索再总结。相同的成功回答默认在内存中缓存 90 秒，
+说“重新查一下今天有什么科技新闻”可以刷新。关闭 `web_search` 会同时关闭快速搜索和网页抓取。
 
-模型可以调用这些工具、读取结果，然后直接回答或继续调用工具，最多三轮。
-Search / Fetch 由 DeepSeek 按成功请求计费（各 5 元 / 1000 次；失败或空结果不
-计费），另加模型 token。API Key 直接复用 `settings.json`，无需单独申请搜索
-密钥。设为 `web_search: false` 可关闭这两个工具。
+## 数据与权限
 
-## 隐私：哪些数据会离开本机
-
-- **始终留在本机**：API Key、路由器 Token、HA 实体 ID、HA 注册表文件、
-  HA-MCP 返回的设备状态、待确认计划。
-- **使用大模型兜底或联网搜索时会发送给模型服务商**：当前这句话、前端附带的
-  短对话历史、可见设备名称/别名和允许的操作摘要、被选中播报的传感器读数，
-  以及触发联网搜索时的搜索词。
-- 本项目不发送任何遥测；接入真实设备前请先确认所用服务商的数据政策。
-
-## 安全边界
-
-路由器面向可信家庭内网：请保持监听回环或内网地址；需要远程访问时，放在防火墙
-和 TLS 反向代理之后。除命中显式配置的 `immediate` 规则外，写操作一律需要
-确认；设备操作执行前会再与 HA 实时能力元数据比对。详见
-[SECURITY.md](SECURITY.md)。
+- 家庭设备清单来自本地 HA 注册表与 HA-MCP 可见范围的交集。模型只能提出候选操作。
+- 使用 DeepSeek 时，按请求类型可能发送本轮问题、部分历史、候选设备名称和能力、
+  选定的传感器读数、原生工具结果、搜索词或待抓取的网址。
+- 记忆口令由本机处理。任务数据库、记忆数据库、证书私钥、个人配置与实际日志请留在部署主机。
+- 只在可信家庭内网使用。请勿把语音和管理端口转发到公网。详见 [SECURITY.md](SECURITY.md)。
 
 ## 测试
 
@@ -210,13 +226,12 @@ Search / Fetch 由 DeepSeek 按成功请求计费（各 5 元 / 1000 次；失�
 python -B -m unittest discover -q
 ```
 
-所有测试都使用 mock 的 HA-MCP 与模型/搜索传输，覆盖中文意图匹配、权限边界、
-恶意计划拒绝、确认超时、原生工具续轮、联网搜索/抓取工具循环、搜索错误和
-Markdown 清理。
+测试使用模拟 HA-MCP、模型和搜索服务，以及临时 SQLite 文件和 TLS 证书。
+无需真实设备和密钥。完整测试需要系统的 `openssl` 命令。
 
 ## 部署提示
 
-systemd 示例（请自行调整路径和用户）：
+systemd 示例，请按实际路径填写，并让服务以专用普通用户运行。
 
 ```ini
 [Unit]
@@ -224,6 +239,7 @@ Description=Home Voice Router
 After=network-online.target
 
 [Service]
+User=voice-router
 WorkingDirectory=/opt/home-voice-router
 Environment=HA_CONFIG_PATH=/config
 Environment=HOME_VOICE_ROUTER_BIND=192.168.1.10
@@ -236,23 +252,15 @@ WantedBy=multi-user.target
 
 小爱 OH2P 音箱的可选接入说明见 [docs/xiaoai-oh2p.md](docs/xiaoai-oh2p.md)。
 音箱侧使用 [xiaoai-agent](https://github.com/stevenjoezhang/xiaoai-agent)
-项目，遵循其自身许可证；本仓库不包含固件、补丁镜像或厂商二进制。
-
-## 已知限制
-
-- 中文优先：意图和提示词以中文为主；设备名和别名可配置，但示例短语是中文。
-- 目前只实现了 DeepSeek 一个模型/搜索服务商。
-- 待确认的写操作只保存在进程内存里，重启后不保留。
-- 路由器是单进程服务，带一把回合锁，不是通用的多租户网关。
+项目，遵循其自身许可证。本仓库不包含固件、补丁镜像或厂商二进制。
 
 ## English overview
 
-Home Voice Router is an OpenAI-Chat-Completions-compatible gateway between a
-voice front end and Home Assistant. Common Chinese commands stay local; complex
-requests go to an LLM with validated HA-MCP tools. Writes require explicit
-confirmation, entity IDs stay on the machine, sensor groups can be spoken
-naturally, and optional web search/fetch is exposed as ordinary function tools.
-It ships with demo configs, no credentials, and 75 offline tests.
+Home Voice Router connects XiaoAI OH2P and other non-streaming Chat Completions
+clients to Home Assistant via HA-MCP. It supports scheduled actions, follow-up
+commands, local preferences, state verification and optional DeepSeek search.
+The optional web console runs on localhost. LAN access requires explicit opt-in
+and HTTPS pairing. The repository contains demo configuration and offline tests.
 
 ## License
 

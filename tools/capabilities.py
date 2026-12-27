@@ -9,7 +9,7 @@ def describe_device(parent, kind, cat):
         return "当前家里清单里没有匹配的设备。"
     if len({e.owner for e in rows}) != 1:
         return "有多台同名设备，请先给它们设置不同的名称。"
-    print("ROOM_CAPABILITIES", parent, kind, flush=True)
+    print("ROOM_CAPABILITIES", kind, flush=True)
     if kind == "control" and not any(operations(e) for e in rows):
         return parent + "目前只提供查询，没有开放控制操作。"
     fields = []

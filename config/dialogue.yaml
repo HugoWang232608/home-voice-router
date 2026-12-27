@@ -1,4 +1,4 @@
-# 结束语按整句匹配。模型提出的写操作必须先确认，默认保留 30 秒。
+# 结束语按整句匹配。需要确认的计划默认保留 30 秒。
 stop:
 - 不用了
 - 不需要了
@@ -23,10 +23,18 @@ cancel:
 - 别执行
 - 不要执行
 confirm: 确认执行
+# true 时，模型写入和不在 permissions.immediate 内的本地写入需要确认。
+# 设为 false 可直接执行，操作范围、设备权限与参数检查始终生效。
+confirm_writes: true
 confirmation_seconds: 30
 history_chars: 1500
+# 仅在明确要求记住时保存结构化偏好。
+local_memory: true
 goodbye: 好的。
 cancelled: 好的，已取消。
 model: deepseek-flash
 max_tokens: 450
 web_search: true
+web_fast: true
+web_cache_seconds: 90
+web_timeout_seconds: 12

@@ -11,6 +11,31 @@ ALIASES = {k: words([name, *DEVICE_WORDS.get(name, [])]) for k, name in DEVICES[
 ON = words(INTENTS["power_on"])
 OFF = words(INTENTS["power_off"])
 QUERY = words(INTENTS["query_prefixes"])
+SCHEDULE_UNSUPPORTED = "没能确定定时任务，请在一句话里说清时间、设备和动作。这次没有操作设备。"
+NUMERAL = r"[0-9零〇一二两三四五六七八九十百幺]"
+MEASUREMENT = re.compile(rf"{NUMERAL}{{1,6}}点{NUMERAL}{{1,4}}(?=度|摄氏度|°|%|开尔文)")
+SMALL_CHANGE = re.compile(r"(?<=[亮暗高低大小冷热暖凉快慢强弱轻重响静开关多少])(?:一|1)点(?!钟|半|整|一刻|三刻)")
+SCHEDULE = re.compile(
+    rf"(?:{NUMERAL}|几)[点时]|[早晚]{NUMERAL}|[0-9]{{1,2}}[:.][0-9]{{2}}(?![0-9度°%])|[0-9](?:am|pm)|"
+    rf"(?:{NUMERAL}|半|几)个?(?:秒|分(?!贝|之)|小时|钟|刻钟|刻后|天后|周后|月后|年后|min)|"
+    rf"{NUMERAL}[月日]|{NUMERAL}号(?!插座|口|开关|灯)|(?:周|星期|礼拜)[一二三四五六日天末1-7]|"
+    r"定时|定一个时|定个时|预约|预定|倒计时|延时|延迟|提醒|计划任务|按时|到时|到点|准时|"
+    r"稍后|稍晚|晚点|晚些|过会|一会|一阵子|等会|等下|待会|待到|过一段|之后|之前|以后|提前|"
+    r"每天|每日|每晚|每早|每个?周|每隔|每逢|每次|工作日|周末|下周|下个?月|明天|明日|后天|"
+    r"今晚|今早|今夜|明早|明晚|明儿|明晨|早晨|早上|上午|中午|下午|晚上|夜里|半夜|凌晨|"
+    r"清晨|傍晚|午夜|夜间|白天|午后|入夜|日出|日落|天黑|天亮|睡前|睡后|"
+    r"(?:等到?|直到).{0,16}(?:回家|到家|回来|回去|下班|上班|起床|出门|再开|再关)|"
+    r"(?:回家|到家|回来|回去|下班|上班|起床|出门|睡觉|睡着)(?:了)?(?:的?时候|时|前|后|再|就)",
+    re.I,
+)
+
+
+def has_schedule(text):
+    """保留时分分隔符，排除「二十六点五度」「调亮一点」等即时参数。"""
+    compact = re.sub(r"\s+", "", unicodedata.normalize("NFKC", text))
+    compact = MEASUREMENT.sub("", compact)
+    compact = re.sub(r"(?<=[升降加减])(?:一|1)点(?=点?[儿吧啊呀。.!！?？]*$)", "", compact)
+    return bool(SCHEDULE.search(SMALL_CHANGE.sub("", compact)))
 
 
 @dataclass(frozen=True)
@@ -64,7 +89,7 @@ def local(s):
         for op, verb in (("on", ON), ("off", OFF)):
             if re.fullmatch(rf"(?:{verb}(?:一下)?(?:家里的?)?{word}|{word}{verb})", s):
                 return [Action(dev, op)]
-        if re.fullmatch(rf"(?:现在|查询|查看|看看)?{word}(?:现在)?(?:什么状态|的状态|状态|开了吗|开着吗|关了吗|关了没|开没开|开着没|关着吗|开了没有)", s):
+        if re.fullmatch(rf"(?:现在|我想知道|{QUERY})?{word}(?:现在)?(?:什么状态|的?状态|[开关][了着](?:吗|没有?)|开没开|关没关|是否[开关]着)[呀啊呢]?", s):
             return [Action(dev, "status")]
     if re.fullmatch(r"(?:现在)?(?:空调(?:现在)?(?:设了|设置的|设定的|目标温度|温度)?(?:是)?(?:多少度|几度)|室温(?:是)?多少度?)", s):
         return [Action("ac", "status")]
@@ -112,7 +137,7 @@ def room_question(s):
     return None
 
 
-def device_in(t, cat):
+def devices_in(t, cat):
     names = {e.parent for e in cat.values()} | set(DEVICE_WORDS) | {"空调"}
     pairs = sorted(((w, p) for p in names for w in [p, *DEVICE_WORDS.get(p, [])] if w), key=lambda z: -len(z[0]))
     found = set()
@@ -120,6 +145,11 @@ def device_in(t, cat):
         if w in t:
             found.add(p)
             t = t.replace(w, "")
+    return found
+
+
+def device_in(text, cat):
+    found = devices_in(text, cat)
     return next(iter(found)) if len(found) == 1 else None
 
 
@@ -154,7 +184,7 @@ def device_question(s, history, cat):
         want.append("上传速度")
     if not want and re.search("网速|带宽|上下行|上下传|速度|速率", t):
         want = ["下载速度", "上传速度"]
-    if re.search(r"几台|几个|多少台|多少个|多少设备|连接数|设备数|在线数|联网数|终端数|连接数量|连了多少", t):
+    if re.search(r"几台|几个|多少台|多少个|多少设备|连接数|设备数|在线数|联网数|终端数|连接数量|连了多少|多少联网的?设备", t):
         want.append("连接设备数")
     if not want and (re.search("状态|情况|实时数据|读数|当前数据|实时值", t) or (tail.startswith("路由器可以查询") and not device_in(t, cat))):
         want = ["下载速度", "上传速度", "连接设备数"]
@@ -169,8 +199,22 @@ def device_question(s, history, cat):
     return checked({"actions": actions}, cat)
 
 
+def lookup(cat, parent, name, kind="sensor"):
+    matches = [key for key, entry in cat.items() if entry.parent == parent
+               and entry.name.endswith(name) and entry.domain == kind]
+    if not matches:
+        raise Invalid(f"找不到{parent}的{name}，请检查设备名和字段。")
+    if len(matches) > 1:
+        raise Invalid(f"{parent}的{name}匹配到多个实体，请使用更完整的名称。")
+    return matches[0]
+
+
+def sensor_plan(rule, cat):
+    actions = [{"device": lookup(cat, rule["device"], field), "op": "status"} for field in rule["fields"]]
+    return checked({"actions": actions}, cat)
+
+
 def direct(s, cat):
-    # Existing exact matches keep immediate execution. New endpoints are validated identically.
     for kind in INTENTS["unsupported_lights"]:
         if kind in s and not any(kind in e.title for e in cat.values()):
             raise Invalid("此类灯未在家里开放。")
@@ -179,23 +223,17 @@ def direct(s, cat):
     if a:
         return checked({"actions": [vars(x) for x in a]}, cat)
 
-    def lookup(parent, name, kind="sensor"):
-        matches = [k for k, e in cat.items() if e.parent == parent and e.name.endswith(name) and e.domain == kind]
-        if len(matches) != 1:
-            raise Invalid("没有找到唯一可用的" + parent + name + "。")
-        return matches[0]
-
     def status(*ids):
         return checked({"actions": [dict(device=k, op="status") for k in ids]}, cat)
     custom = sensor_rule(s)
     if custom:
-        return status(*(lookup(custom["device"], field) for field in custom["fields"]))
+        return sensor_plan(custom, cat)
     purifier = "空气净化器"
     m = re.fullmatch(rf"({ON}|{OFF})(?:一下)?空气净化器", s)
     if m:
-        return checked({"actions": [dict(device=lookup(purifier, DEVICES["switches"][purifier], "switch"), op="on" if m[1] in INTENTS["power_on"] else "off")]}, cat)
+        return checked({"actions": [dict(device=lookup(cat, purifier, DEVICES["switches"][purifier], "switch"), op="on" if m[1] in INTENTS["power_on"] else "off")]}, cat)
     if re.fullmatch(r"(?:空气)?净化器(?:现在)?(?:开了吗|状态|什么状态|开着吗|关了吗|关了没)", s):
-        return status(lookup(purifier, DEVICES["switches"][purifier], "switch"))
+        return status(lookup(cat, purifier, DEVICES["switches"][purifier], "switch"))
     # Full sentence matching avoids executing a query when the user asked to change a setting.
     t = re.sub(r"[,，\s]", "", s)
     t = re.sub(r"^(?:那|那么)?(?:请)?(?:帮我)?", "", t)
@@ -208,15 +246,15 @@ def direct(s, cat):
         metric = m[2]
         if m[1] == "空调" or metric.startswith("室外"):
             if metric.startswith("室外"):
-                return status(lookup("空调", "室外环境温度"))
+                return status(lookup(cat, "空调", "室外环境温度"))
             if metric in ("室温", "温度"):
                 return status("ac")
             if "湿度" in metric:
-                hum = lookup("空调", "室内湿度推算值")
+                hum = lookup(cat, "空调", "室内湿度推算值")
                 return status(hum) if metric == "湿度" else status("ac", hum)
             return []
         def air(metric):
-            return lookup(purifier, metric)
+            return lookup(cat, purifier, metric)
         if metric.startswith("滤芯"):
             return status(air("滤芯剩余时间" if "时间" in metric else "滤芯剩余寿命"))
         if metric.upper().startswith("PM"):
@@ -230,5 +268,5 @@ def direct(s, cat):
             keys.extend([air("空气质量状态"), air("PM2.5")])
         return status(*keys)
     if re.fullmatch(r"(?:路由器|网络|WiFi)(?:现在|当前)?(?:有|连接了)?(?:几台|多少台|多少)(?:设备|设备在线)", t, re.I):
-        return status(lookup("路由器", "连接设备数"))
+        return status(lookup(cat, "路由器", "连接设备数"))
     return []

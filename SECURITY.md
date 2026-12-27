@@ -19,3 +19,20 @@ the public internet.
 
 Please report security issues privately through GitHub Security Advisories on
 the repository instead of opening a public issue with exploit details.
+
+## Console, pairing and scheduled actions
+
+- The local console on port 8771 checks the browser connection's OS user with
+  `lsof`. Never forward or proxy this port. Use a trusted local account.
+- Phone access is disabled by default. Configure a private IPv4 address with its
+  prefix and enable it from the local console. Verify the self-signed certificate
+  fingerprint on that console before entering a one-time pairing code.
+- Paired clients can change preferences, create actual scheduled actions and
+  update settings. If you configure a service controller, they may also restart
+  the Router. Only pair trusted devices. Revoke sessions locally when needed.
+- Keep `~/.local/share/home-voice-router/` private. It may contain structured
+  preferences, pending schedules, log files, configuration backups and TLS keys.
+  Never commit this directory, personal YAML changes, or speaker configuration.
+- Voice confirmation is enabled by default except for explicitly allowed local
+  actions. Review `immediate` and `confirm_writes` before deployment. A scheduled
+  action runs without another prompt at its due time after device validation.

@@ -1,14 +1,13 @@
 from tests.fixtures import Fixtures
 import unittest, json, tempfile
 from unittest.mock import patch
-from dataclasses import replace
 from pathlib import Path
 import httpx
 from tools import discovery as a
 from agent.planner import inventory, choice_map
 from policy.validator import checked
 from router import Router
-from configuration import IDS, Invalid
+from configuration import DIALOGUE, Invalid
 
 
 class RoomTests(Fixtures, unittest.IsolatedAsyncioTestCase):
@@ -17,6 +16,7 @@ class RoomTests(Fixtures, unittest.IsolatedAsyncioTestCase):
         self.cat = a.catalog()
         self.calls = []
         self.args = []
+        self.states = {}
         self.voice = Router({"token": "test", "path": "/test", "deepseek_key": "mock"}, httpx.MockTransport(self.mock))
 
     def mock(self, req):
@@ -38,7 +38,8 @@ class RoomTests(Fixtures, unittest.IsolatedAsyncioTestCase):
             self.assertIn(args["entity_id"], [e.eid for e in self.cat.values()])
             if p["name"] == "ha_get_state":
                 state = "45" if "humid" in args["entity_id"] else "21.5"
-                payload = {"entity_id": args["entity_id"], "state": state, "attributes": {"current_temperature": 23}}
+                state, attributes = self.states.get(args["entity_id"], (state, {"current_temperature": 23}))
+                payload = {"entity_id": args["entity_id"], "state": state, "attributes": attributes}
                 item = {"structuredContent": {"data": payload}}
             else:
                 self.assertEqual(p["name"], "ha_call_service")
@@ -67,9 +68,12 @@ class RoomTests(Fixtures, unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(list(x) == ["entity_id"] for x in self.calls))
 
     async def test_power(self):
-        await self.say("打开净化器")
+        power = self.key("空气净化器", "开关", "switch")
+        self.states[self.cat[power].eid] = ("on", {})
+        self.assertIn("已打开", await self.say("打开净化器"))
+        self.assertEqual(len(self.calls), 2)
         self.assertEqual(self.calls[0]["domain"], "switch")
-        self.assertIn("rma3_on_", self.calls[0]["entity_id"])
+        self.assertEqual(self.calls[0]["entity_id"], self.cat[power].eid)
 
     async def test_other(self):
         self.assertIn("家里", await self.say("打开客厅的空气净化器"))
@@ -78,23 +82,59 @@ class RoomTests(Fixtures, unittest.IsolatedAsyncioTestCase):
     async def test_confirm(self):
         k = self.key("热水器插座", "开关 开关", "switch")
         self.args = [{"device": self.cat[k].title.replace(" ", ""), "op": "on"}]
-        reply = await self.say("打开热水器")
-        self.assertIn("确认执行", reply)
+        self.states[self.cat[k].eid] = ("on", {})
+        prompt = await self.say("打开热水器")
+        self.assertIn("确认执行", prompt)
         self.assertFalse(self.calls)
+        result = await self.say(f"最近对话历史：\n用户：打开热水器\n助手：{prompt}\n当前用户：确认执行。")
+        self.assertIn("热水器插座已打开", result)
+        self.assertEqual(len(self.calls), 2)
+        self.assertEqual(self.calls[0]["service"], "turn_on")
+        self.assertEqual(self.calls[1], {"entity_id": self.cat[k].eid})
+
+    @patch.dict(DIALOGUE, confirm_writes=False)
+    async def test_direct_write_and_old_confirmation(self):
+        k = self.key("热水器插座", "开关 开关", "switch")
+        self.args = [{"device": self.cat[k].title.replace(" ", ""), "op": "on"}]
+        self.states[self.cat[k].eid] = ("on", {})
+        reply = await self.say("打开热水器")
+        self.assertIn("热水器插座已打开", reply)
+        self.assertEqual(self.calls[0]["service"], "turn_on")
+        self.assertEqual(self.calls[1], {"entity_id": self.cat[k].eid})
         await self.say("最近对话历史：\n用户：打开热水器\n助手：" + reply + "\n当前用户：确认执行。")
-        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(len(self.calls), 2)
 
     async def test_change(self):
         k = self.key("热水器插座", "开关 开关", "switch")
         self.args = [{"device": self.cat[k].title.replace(" ", ""), "op": "off"}]
-        reply = await self.say("关闭热水器")
+        prompt = await self.say("关闭热水器")
+        self.assertIn("确认执行", prompt)
         self.cat.pop(k)
         with patch.object(a, "catalog", return_value=self.cat):
-            result = await self.say("最近对话历史：\n用户：关闭热水器\n助手：" + reply + "\n当前用户：确认执行。")
+            result = await self.say(f"最近对话历史：\n用户：关闭热水器\n助手：{prompt}\n当前用户：确认执行。")
+            self.assertIn("已停止", result)
+        self.assertFalse(self.calls)
+
+    @patch.dict(DIALOGUE, confirm_writes=False)
+    async def test_direct_change(self):
+        k = self.key("热水器插座", "开关 开关", "switch")
+        self.args = [{"device": self.cat[k].title.replace(" ", ""), "op": "off"}]
+        updated = self.cat.copy()
+        updated.pop(k)
+        with patch.object(a, "catalog", side_effect=[self.cat, updated]):
+            result = await self.say("关闭热水器")
             self.assertIn("已停止", result)
         self.assertFalse(self.calls)
 
     async def test_other_devices(self):
+        reports = {
+            "speed": ("on", {"percentage": 35}),
+            "fan_mode": ("heat", {"fan_mode": "三档"}),
+            "kelvin": ("on", {"color_temp_kelvin": 3300}),
+            "select": ("睡眠", {}),
+            "volume": ("idle", {"volume_level": 0.22}),
+            "off": ("off", {}),
+        }
         for device, part, domain, op, value, svc in [
             ("风扇", "风扇", "fan", "speed", 35, "set_percentage"),
             ("空调", "空调", "climate", "fan_mode", "三档", "set_fan_mode"),
@@ -104,15 +144,24 @@ class RoomTests(Fixtures, unittest.IsolatedAsyncioTestCase):
             ("充电站", "C1开关", "switch", "off", None, "turn_off")]:
             k = self.key(device, part, domain)
             self.args = [dict(device=next(label for label, key in choice_map(self.cat).items() if key == k), op=op, value=value)]
-            ans = await self.say("修改设备")
-            self.assertIn("确认执行", ans)
-            await self.say("最近对话历史：\n用户：修改设备\n助手：" + ans + "\n当前用户：确认执行。")
-            self.assertEqual(self.calls[-1]["service"], svc)
-            self.assertEqual(self.calls[-1]["entity_id"], self.cat[k].eid)
+            self.calls.clear()
+            self.states[self.cat[k].eid] = reports[op]
+            prompt = await self.say("修改" + device)
+            self.assertIn("确认执行", prompt)
+            self.assertFalse(self.calls)
+            ans = await self.say(f"最近对话历史：\n用户：修改{device}\n助手：{prompt}\n当前用户：确认执行。")
+            self.assertNotIn("未确认", ans)
+            self.assertEqual(len(self.calls), 2)
+            self.assertEqual(self.calls[0]["service"], svc)
+            self.assertEqual(self.calls[0]["entity_id"], self.cat[k].eid)
+            self.assertEqual(self.calls[1], {"entity_id": self.cat[k].eid})
 
     async def test_router(self):
-        await self.say("路由器连接了多少台设备")
-        self.assertIn("connected_device_number", self.calls[0]["entity_id"])
+        for text in ("路由器连接了多少台设备", "路由器有几个联网的设备"):
+            self.calls.clear()
+            await self.say(text)
+            self.assertEqual(len(self.calls), 1)
+            self.assertIn("connected_device_number", self.calls[0]["entity_id"])
 
     def test_malicious(self):
         for item in [dict(device="ac", op="on", data={"entity_id": "all"}), dict(device="all", op="on"),

@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>手机配对 · 语音控制台</title>
+  <link rel="icon" href="/assets/logo.svg">
+  <link rel="stylesheet" href="/assets/style.css">
+  <script type="module" src="/assets/pair.js"></script>
+</head>
+<body class="pairPage">
+  <main class="pairCard card">
+    <div class="pairBrand"><img src="/assets/logo.svg" width="36" height="36" alt="">语音控制台<span class="localmark">局域网</span></div>
+    <h1>连接这台手机</h1>
+    <p class="detail">在运行管理后台的电脑上，打开「运行概览」→「连接手机」。核对证书指纹后，生成一次性配对码。</p>
+    <form id="pairForm">
+      <label for="code">8 位配对码</label>
+      <input id="code" type="text" inputmode="numeric" autocomplete="one-time-code" enterkeyhint="go"
+             maxlength="9" placeholder="0000 0000" spellcheck="false" aria-describedby="error" required>
+      <p id="error" class="warn" role="alert" hidden></p>
+      <button type="submit" class="btn primary" disabled>配对并登录</button>
+    </form>
+    <p class="pairNote">登录后可管理定时任务、记忆和系统设置。请只在自己的手机上配对。</p>
+    <noscript>请启用 JavaScript 后重新打开此页面。</noscript>
+  </main>
+</body>
+</html>

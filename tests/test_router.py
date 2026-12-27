@@ -1,6 +1,9 @@
 from tests.fixtures import Fixtures
 """Offline tests: both HA-MCP and DeepSeek are mocked."""
 import json
+from contextlib import redirect_stdout
+from dataclasses import replace
+from io import StringIO
 import tempfile
 from pathlib import Path
 import unittest
@@ -8,12 +11,12 @@ from unittest.mock import patch
 import httpx
 from router import make_app
 from agent import planner
-from agent.intents import Action, local, normalize, direct
+from agent.intents import Action, local, normalize, direct, SCHEDULE_UNSUPPORTED
+from agent.preview import explain
 from agent.router import Router
-from configuration import DIALOGUE, IDS, Invalid
+from configuration import DIALOGUE, IDS, INTENTS, Invalid
 from tools.discovery import catalog
 from policy.validator import checked
-from dataclasses import replace
 import settings
 
 
@@ -22,6 +25,7 @@ class LocalTests(Fixtures, unittest.TestCase):
     def test_examples(self):
         for text, expected in [
             ("打开家里的挂灯。", [Action("lamp", "on")]),
+            ("小爱同学，打开家里的挂灯。", [Action("lamp", "on")]),
             ("关灯", [Action("lamp", "off")]),
             ("帮我把风扇关掉", [Action("fan", "off")]),
             ("空调调到二十六度半", [Action("ac", "temperature", 26.5)]),
@@ -78,6 +82,10 @@ class FlowTests(Fixtures, unittest.IsolatedAsyncioTestCase):
         self.proposal = [{"device": "lamp", "op": "off"}, {"device": "fan", "op": "off"}]
         self.sse = True
         self.simulate_error = False
+        self.states = {
+            IDS["lamp"]: ("off", {}), IDS["fan"]: ("off", {}),
+            IDS["ac"]: ("heat", {"temperature": 26, "current_temperature": 23}),
+        }
         self.app = make_app(self.cfg, httpx.MockTransport(self.mock))
         self.client = httpx.AsyncClient(transport=httpx.ASGITransport(app=self.app), base_url="http://test")
 
@@ -109,9 +117,10 @@ class FlowTests(Fixtures, unittest.IsolatedAsyncioTestCase):
         if self.simulate_error:
             result = {"isError": True}
         elif p["name"] == "ha_get_state":
+            entity = p["arguments"]["entity_id"]
+            state, attributes = self.states[entity]
             result = {"content": [{"type": "text", "text": json.dumps({"data": {
-                "entity_id": p["arguments"]["entity_id"], "state": "heat", "attributes": {
-                    "temperature": 26, "current_temperature": 23}}})}]}
+                "entity_id": entity, "state": state, "attributes": attributes}})}]}
         else:
             self.assertEqual(p["name"], "ha_call_service")
             result = {"isError": False, "structuredContent": {"success": True}}
@@ -134,16 +143,20 @@ class FlowTests(Fixtures, unittest.IsolatedAsyncioTestCase):
 
     async def test_history(self):
         answer = await self.say("最近对话历史：\n用户：开灯\n助手：好的。\n当前用户：关风扇。")
-        self.assertIn("关闭风扇", answer)
+        self.assertIn("风扇已关闭", answer)
         self.assertEqual(self.calls[0]["arguments"]["entity_id"], IDS["fan"])
-        self.assertEqual(len(self.calls), 1)
+        self.assertEqual([call["name"] for call in self.calls], ["ha_call_service", "ha_get_state"])
         self.assertEqual(self.cloud, [])
 
     async def test_ac(self):
         self.sse = False
-        await self.say("空调制热26.5度")
-        self.assertEqual([x["arguments"]["service"] for x in self.calls], ["set_hvac_mode", "set_temperature"])
-        self.assertEqual(self.calls[1]["arguments"]["data"], {"temperature": 26.5})
+        self.states[IDS["ac"]] = ("heat", {"temperature": 26.5})
+        answer = await self.say("空调制热26.5度")
+        self.assertIn("制热", answer)
+        self.assertIn("26.5度", answer)
+        writes = [call["arguments"] for call in self.calls if call["name"] == "ha_call_service"]
+        self.assertEqual([call["service"] for call in writes], ["set_hvac_mode", "set_temperature"])
+        self.assertEqual(writes[1]["data"], {"temperature": 26.5})
 
     async def test_state(self):
         answer = await self.say("空调现在多少度")
@@ -155,10 +168,33 @@ class FlowTests(Fixtures, unittest.IsolatedAsyncioTestCase):
     async def test_confirm_once(self):
         self.assertIn("确认执行", await self.say("帮我准备睡觉"))
         self.assertFalse(self.calls)
-        await self.say("确认执行")
-        self.assertEqual(len(self.calls), 2)
-        await self.say("确认执行")
-        self.assertEqual(len(self.calls), 2)
+        answer = await self.say("确认执行")
+        self.assertIn("挂灯已关闭", answer)
+        self.assertIn("风扇已关闭", answer)
+        self.assertEqual([call["name"] for call in self.calls], ["ha_call_service", "ha_get_state"] * 2)
+        self.assertIn("没有待确认", await self.say("确认执行"))
+        self.assertEqual(len(self.calls), 4)
+        self.assertEqual(len(self.cloud), 1)
+
+    async def test_cancel_and_expiry(self):
+        router = self.app.state.router
+        for cancellation in ("取消", "确认执行？", None):
+            self.assertIn("确认执行", await self.say("我要睡觉了帮我调整环境"))
+            if cancellation:
+                await self.say(cancellation)
+            else:
+                router.pending = replace(router.pending, expires=0)
+            self.assertIn("没有待确认", await self.say("确认执行"))
+            self.assertFalse(self.calls)
+
+    @patch.dict(DIALOGUE, confirm_writes=False)
+    async def test_direct_plan_once(self):
+        answer = await self.say("帮我准备睡觉")
+        self.assertIn("挂灯已关闭", answer)
+        self.assertIn("风扇已关闭", answer)
+        self.assertEqual([call["name"] for call in self.calls], ["ha_call_service", "ha_get_state"] * 2)
+        self.assertIn("没有待确认", await self.say("确认执行"))
+        self.assertEqual(len(self.calls), 4)
         self.assertEqual(len(self.cloud), 1)
 
     async def test_fail_stop(self):
@@ -172,20 +208,116 @@ class FlowTests(Fixtures, unittest.IsolatedAsyncioTestCase):
             await self.say("确认执行")
         self.assertEqual(self.calls, [])
 
-    async def test_cancel_and_expiry(self):
-        await self.say("我要睡觉了帮我调整环境")
-        await self.say("取消")
-        await self.say("确认执行")
-        await self.say("我要睡觉了帮我调整环境")
-        router = self.app.state.router
-        router.pending = replace(router.pending, expires=0)
-        await self.say("确认执行")
+    async def test_old_commands_do_not_replay(self):
+        for command in ("取消", "取消操作", "确认执行", "确认执行？"):
+            await self.say("最近对话历史：\n用户：帮我准备睡觉\n助手：建议关闭挂灯。\n当前用户：" + command)
         self.assertFalse(self.calls)
+        self.assertFalse(self.cloud)
+
+    async def test_unavailable_scheduler_never_falls_back_to_immediate_control(self):
+        self.proposal = [{"device": "ac", "op": "on"}]
+        for text in (
+            "在早上八点打开空调", "8点开空调", "晚上八点半打开空调", "八时一刻关闭空调",
+            "请在 ０８：００ 打开空调。", "08:30开灯", "二十三点五十分关灯", "一点开风扇",
+            "十分钟后开灯", "过半个钟打开空调", "30秒后开风扇", "打开空调一小时",
+            "每个工作日开空调", "星期六关灯", "睡前关闭热水器", "等我回家再开空调",
+            "空调定时开机", "帮我预约开灯", "八点把空调调到二十六点五度",
+            "现在打开空调，半小时后关闭", "现在关灯，八点开空调", "下午帮我打开它",
+        ):
+            with self.subTest(text=text):
+                self.assertIn("定时服务暂时不可用", await self.say(text))
+                self.assertFalse(self.cloud)
+                self.assertFalse(self.calls)
+
+    async def test_schedule_rechecked_before_writing(self):
+        plan = checked({"actions": [{"device": "ac", "op": "on"}]}, catalog())
+        response = await self.app.state.router.dispatch(plan, "八点打开空调")
+        self.assertEqual(response["choices"][0]["message"]["content"], SCHEDULE_UNSUPPORTED)
+        self.assertFalse(self.calls)
+
+    @patch.dict(DIALOGUE, confirm_writes=False)
+    async def test_schedule_followup_and_fresh_immediate_request(self):
+        history = "最近对话历史：\n用户：早上八点打开空调\n助手：" + SCHEDULE_UNSUPPORTED + "\n当前用户："
+        self.proposal = [{"device": "ac", "op": "on"}]
+        self.assertEqual(await self.say(history + "再调到二十六度"), SCHEDULE_UNSUPPORTED)
+        self.assertFalse(self.cloud)
+        self.assertFalse(self.calls)
+        self.assertIn("空调已打开", await self.say(history + "现在打开空调"))
+        self.assertEqual([call["name"] for call in self.calls], ["ha_call_service", "ha_get_state"])
+
+    async def test_fresh_model_request_after_schedule_needs_confirmation_once(self):
+        history = "最近对话历史：\n用户：早上八点打开空调\n助手：" + SCHEDULE_UNSUPPORTED + "\n当前用户："
+        self.proposal = [{"device": "ac", "op": "on"}]
+        self.assertIn("确认执行", await self.say(history + "现在打开空调"))
+        self.assertEqual(len(self.cloud), 1)
+        self.assertFalse(self.calls)
+        self.assertIn("空调已打开", await self.say("确认执行"))
+        self.assertIn("没有待确认", await self.say("确认执行"))
+        self.assertEqual([call["name"] for call in self.calls], ["ha_call_service", "ha_get_state"])
+
+    async def test_time_and_temperature_are_distinct(self):
+        self.assertIn("08:00，打开空调", await explain("在早上八点打开空调"))
+        self.assertIn("get_current_time", await explain("现在几点了"))
+        self.assertIn("get_weather", await explain("明早八点天气怎么样"))
+        self.assertIn("web_search", await explain("早上八点的科技新闻"))
+        self.assertIn("相对调节预览", await explain("把灯调亮一点"))
+        self.assertIn("相对调节预览", await explain("空调温度调低一点"))
+        self.assertIn("-1度", await explain("最近对话历史：\n用户：打开空调\n助手：已打开。\n当前用户：再降一点"))
+        self.assertIn("一台设备", await explain("空调和挂灯都调低一点"))
+        self.assertIn("定时", await explain("一点钟打开空调"))
+        for text in ("空调二十六点五度", "空调调到26.5度", "空调调到二十六度半"):
+            self.assertIn("26.5度", await explain(text))
+
+    async def test_schedule_guard_is_independent_of_model_and_rewrites(self):
+        self.app.state.router.key = ""
+        with patch.dict(INTENTS["rewrites"], {"八点开空调": "打开空调"}):
+            self.assertIn("定时服务暂时不可用", await self.say("八点开空调"))
+        self.assertFalse(self.cloud)
+        self.assertFalse(self.calls)
+        self.assertIn("空调已打开", await self.say("打开空调"))
+        self.assertEqual([call["name"] for call in self.calls], ["ha_call_service", "ha_get_state"])
 
     async def test_cloud_chat(self):
         self.proposal = None
         self.assertEqual(await self.say("你好"), "你好。")
         self.assertFalse(self.calls)
+        self.assertNotIn("tools", self.cloud[0])
+
+    async def test_chat_cannot_dispatch_unsolicited_plan(self):
+        self.assertIn("没有开放", await self.say("讲个故事"))
+        self.assertFalse(self.calls)
+
+    async def test_spoken_status_questions_block_incorrect_model_writes(self):
+        self.proposal = [{"device": "ac", "op": "on"}]
+        for text in ("空调现在是不是还开着呀", "你帮我确认空调开了没有呀", "看一下空调是否正常工作"):
+            self.assertIn("没有执行操作", await self.say(text))
+        self.assertFalse(self.calls)
+
+    async def test_common_spoken_questions_read_state_locally(self):
+        for text in ("空调开了没有啊", "空调开没开", "我想知道空调是否开着", "看看空调开着没"):
+            self.assertIn("空调制热", await self.say(text))
+        self.assertFalse(self.cloud)
+        self.assertEqual([call["name"] for call in self.calls], ["ha_get_state"] * 4)
+
+    async def test_scoped_plan_rejects_other_devices_atomically(self):
+        self.assertIn("没匹配到", await self.say("帮我修改挂灯的特效"))
+        self.assertFalse(self.calls)
+        self.assertNotIn("风扇", str(self.cloud[0]["messages"][1:]))
+
+    async def test_timings_contain_counters_only(self):
+        captured = StringIO()
+        self.proposal = None
+        with redirect_stdout(captured):
+            await self.say("请对比今天的两则科技新闻")
+            await self.say("空调现在多少度")
+        rows = [row for row in captured.getvalue().splitlines() if "ROUTER_TIMING" in row]
+        self.assertEqual(len(rows), 2)
+        self.assertIn("route=web tools=2 entities=0", rows[0])
+        self.assertIn("route=local tools=0", rows[1])
+        for row in rows:
+            self.assertRegex(row, r"llm_ms=\d+ ha_ms=\d+ web_ms=\d+ total_ms=\d+ status=ok$")
+            for private in ("查一下", "空调", "private_test", "synthetic", "科技新闻", *IDS.values()):
+                self.assertNotIn(private, row)
 
     async def test_invalid_plan_atomic(self):
         self.proposal.append({"device": "ac", "op": "temperature", "value": 33})
@@ -195,9 +327,10 @@ class FlowTests(Fixtures, unittest.IsolatedAsyncioTestCase):
 
     async def test_no_key(self):
         self.app.state.router.key = ""
+        self.states[IDS["lamp"]] = ("on", {})
         await self.say("开灯")
         await self.say("你好")
-        self.assertEqual(len(self.calls), 1)
+        self.assertEqual([call["name"] for call in self.calls], ["ha_call_service", "ha_get_state"])
         self.assertFalse(self.cloud)
 
     async def test_native_followup_keeps_tools_disabled(self):
@@ -262,8 +395,64 @@ class SensorSpeechTests(Fixtures, unittest.IsolatedAsyncioTestCase):
         self.assertIn("温度", answer)
 
 
+class SelectionTests(Fixtures, unittest.TestCase):
+    def setUp(self):
+        self.cat = catalog()
+        self.offered = [{"type": "function", "function": {"name": name}} for name in planner.NATIVE]
+
+    def select(self, text, history=""):
+        context, tools, choices = planner.prepare(self.cat, self.offered, history, text)
+        return context, {tool["function"]["name"] for tool in tools}, {self.cat[key].parent for key in choices.values()}
+
+    def test_greetings_and_stories(self):
+        for text in ("你好", "小爱同学，你好！", "你是谁", "帮我讲个故事"):
+            context, names, parents = self.select(text)
+            self.assertEqual(context, [{"role": "user", "content": text}])
+            self.assertFalse(names | parents)
+
+    def test_only_named_devices_and_aliases(self):
+        for text, expected in (("把灯调暗一点", {"挂灯"}), ("修改空净和电风扇", {"空气净化器", "风扇"})):
+            context, names, parents = self.select(text)
+            self.assertEqual(names, {"device_info", "room_plan"})
+            self.assertEqual(parents, expected)
+            self.assertNotIn("路由器", str(context))
+        _, names, parents = self.select("帮我准备睡觉")
+        self.assertIn("room_overview", names)
+        self.assertEqual(parents, {entry.parent for entry in self.cat.values()})
+
+    def test_followup_and_topic_change(self):
+        history = "最近对话历史：\n用户：把空调调到26度\n助手：已调到26度。"
+        _, _, parents = self.select("再降一度", history)
+        self.assertEqual(parents, {"空调"})
+        for text in ("今天有什么新闻", "那今天的新闻呢", "联网查一下挂灯的价格", "小米空调最新价格", "我想买空调推荐一款"):
+            context, names, parents = self.select(text, history)
+            self.assertEqual(names, planner.WEB_FUNCTIONS)
+            self.assertFalse(parents)
+            self.assertEqual(context, [{"role": "user", "content": text}])
+
+    def test_followups_do_not_widen_scope(self):
+        history = "最近对话历史：\n用户：空调制热26度\n助手：已设置。\n用户：再降一度\n助手：已调整。"
+        for text in ("再降一度", "帮我关掉它", "调成二十八度"):
+            _, names, parents = self.select(text, history)
+            self.assertEqual(parents, {"空调"})
+            self.assertNotIn("room_overview", names)
+        for topic in ("今天的新闻", "客厅的空调", "空调和挂灯", "你好", "明天天气如何"):
+            with self.assertRaises(Invalid):
+                self.select("帮我关掉它", history + "\n用户：" + topic)
+
+    def test_one_native_tool_only_when_offered(self):
+        for text, expected in (("明天会下雨吗", "get_weather"), ("现在几点了", "get_current_time"),
+                               ("现在几点钟了", "get_current_time"), ("这周出门穿什么", "get_weather")):
+            _, names, parents = self.select(text)
+            self.assertEqual(names, {expected})
+            self.assertFalse(parents)
+            _, tools, _ = planner.prepare(self.cat, [], "", text)
+            self.assertNotIn(expected, {item["function"]["name"] for item in tools})
+
+
 class WebSearchTests(Fixtures, unittest.IsolatedAsyncioTestCase):
     def setUp(self):
+        self.enterContext(patch.dict(DIALOGUE, {"web_fast": False}))
         self.chat = []
         self.search_requests = []
         self.fetch_requests = []
@@ -307,7 +496,11 @@ class WebSearchTests(Fixtures, unittest.IsolatedAsyncioTestCase):
 
     async def test_disabled_web_search(self):
         with patch.dict(DIALOGUE, {"web_search": False}):
-            _, tools, _ = planner.prepare(catalog(), [], "", "你好")
+            _, tools, _ = planner.prepare(catalog(), [], "", "查一下今天的新闻")
+            router = Router({"path": "/test", "deepseek_key": "mock"}, self.transport())
+            with self.assertRaises(Invalid):
+                await router.turn({"messages": [{"role": "user", "content": "查一下今天的新闻"}]})
+            self.assertFalse(self.search_requests)
         names = [t["function"]["name"] for t in tools if t.get("type") == "function"]
         self.assertNotIn("web_search", names)
         self.assertNotIn("web_fetch", names)
@@ -337,6 +530,36 @@ class WebSearchTests(Fixtures, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(reply["choices"][0]["message"]["content"], "网页说页面正文。")
         self.assertEqual(self.fetch_requests[0]["url"], "https://example.com/a")
         self.assertIn("页面正文", self.chat[1]["messages"][-1]["content"])
+
+    async def test_web_followup_cannot_write_to_home(self):
+        self.final = {"tool_calls": [{"function": {"name": "room_plan", "arguments":
+            json.dumps({"actions": [{"device": "lamp", "op": "off"}]})}}]}
+        router = Router({"path": "/test", "deepseek_key": "mock"}, self.transport())
+        with patch.object(router, "run_plan") as execute, self.assertRaisesRegex(Invalid, "没有开放"):
+            await router.turn({"messages": [{"role": "user", "content": "帮我联网查一下灯的价格"}]})
+        execute.assert_not_awaited()
+        self.assertEqual(len(self.search_requests), 1)
+
+    async def test_three_rounds_reuse_identical_results(self):
+        router = Router({"path": "/test", "deepseek_key": "mock"}, self.transport())
+        variant = {"tool_calls": [{"id": "call_2", "type": "function",
+                   "function": {"name": "web_search", "arguments": '{"query":" 今天 科技 新闻 "}'}}]}
+        with patch.object(router, "llm", side_effect=[self.first, variant, self.first, self.final]):
+            answer = await router.turn({"messages": [{"role": "user", "content": "今天的新闻"}]})
+        self.assertEqual(len(self.search_requests), 1)
+        self.assertIn("科技新闻", answer["choices"][0]["message"]["content"])
+
+    async def test_web_deadline_releases_lock(self):
+        import asyncio
+        app = make_app({"path": "/test", "token": "test", "deepseek_key": "mock"}, self.transport())
+        async def slow(*args):
+            await asyncio.sleep(2)
+        with patch.object(app.state.router, "llm", side_effect=slow), patch.dict(DIALOGUE, {"web_timeout_seconds": 0.01}):
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://mock") as client:
+                response = await client.post("/v1/chat/completions", headers={"Authorization":"Bearer test"},
+                    json={"messages": [{"role":"user", "content":"查一下今天的新闻"}]})
+                self.assertIn("超时", response.json()["choices"][0]["message"]["content"])
+                self.assertFalse(app.state.router.lock.locked())
 
     async def test_web_error_is_returned_to_model(self):
         self.search_status = 500

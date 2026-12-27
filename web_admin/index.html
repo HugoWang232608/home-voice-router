@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="session" content="@SESSION@">
+  <meta name="access" content="@ACCESS@">
+  <title>语音控制台</title>
+  <link rel="icon" href="/assets/logo.svg">
+  <link rel="stylesheet" href="/assets/style.css">
+  <script type="module" src="/assets/app.js"></script>
+</head>
+<body>
+  <aside id="sidebar">
+    <a class="brand" href="#overview"><img width="36" height="36" src="/assets/logo.svg" alt="">语音控制台</a>
+    <nav aria-label="主菜单" id="nav"></nav>
+    <footer><div id="host"></div><small>Home Voice Router</small></footer>
+  </aside>
+  <button id="shade" aria-label="收起菜单" hidden></button>
+  <main>
+    <header><button id="menu" aria-label="打开菜单" aria-controls="sidebar" aria-expanded="false"></button>
+      <h1 id="title">运行概览</h1>
+      <div id="tools"></div>
+    </header>
+    <div id="view" aria-busy="true"><div class="loading">正在读取数据…</div></div>
+  </main>
+  <dialog id="dialog" aria-labelledby="dialog-title"></dialog>
+  <dialog id="mobilePanel" aria-labelledby="mobileTitle"></dialog>
+  <div role="status" aria-live="polite" id="toast" hidden></div>
+  <noscript>需要启用 JavaScript 才能使用管理后台。</noscript>
+</body>
+</html>

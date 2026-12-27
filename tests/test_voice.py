@@ -1,5 +1,7 @@
 from tests.fixtures import Fixtures
 from tests import test_router as base
+from configuration import DIALOGUE
+from unittest.mock import patch
 import unittest, json
 
 
@@ -33,8 +35,40 @@ class Voice(Fixtures, unittest.IsolatedAsyncioTestCase):
 
     async def test_confirm(self):
         reply = await self.req("帮我准备睡觉")
+        self.assertIn("确认执行", reply['content'])
+        self.assertFalse(self.calls)
         await self.req("最近对话历史：\n用户：帮我准备睡觉\n助手：" + reply['content'] + "\n当前用户：确认执行。")
-        self.assertEqual(len(self.calls), 2)
+        self.assertEqual([call["name"] for call in self.calls], ["ha_call_service", "ha_get_state"] * 2)
+
+    async def test_no_pending(self):
+        self.assertIn("没有待确认", (await self.req("确认执行"))["content"])
+        self.assertFalse(self.calls)
+        self.assertFalse(self.cloud)
+
+    async def test_standard_history_must_match_last_confirmation(self):
+        question = {"role": "user", "content": "帮我准备睡觉"}
+        confirm = {"role": "user", "content": "确认执行"}
+        first = await self.req([question])
+        self.assertIn("确认执行", first["content"])
+        result = await self.req([question, {"role": "assistant", "content": "别的回复"}, confirm])
+        self.assertIn("没有待确认", result["content"])
+        self.assertFalse(self.calls)
+        prompt = await self.req([question])
+        result = await self.req([question, prompt, confirm])
+        self.assertIn("挂灯已关闭", result["content"])
+        self.assertEqual([call["name"] for call in self.calls], ["ha_call_service", "ha_get_state"] * 2)
+
+    @patch.dict(DIALOGUE, confirm_writes=False)
+    async def test_speaker_immediate_plan(self):
+        reply = await self.req("帮我准备睡觉")
+        self.assertIn("挂灯已关闭", reply["content"])
+        self.assertIn("风扇已关闭", reply["content"])
+        self.assertEqual([call["name"] for call in self.calls], ["ha_call_service", "ha_get_state"] * 2)
+        await self.req("最近对话历史：\n用户：帮我准备睡觉\n助手：" + reply['content'] + "\n当前用户：确认执行。")
+        self.assertEqual(len(self.calls), 4)
+        result = await self.req("不用了。")
+        self.assertEqual(result["tool_calls"][0]["function"]["name"], "end_conversation")
+        self.assertEqual(len(self.calls), 4)
 
     async def test_no_false_stop(self):
         self.proposal = None
