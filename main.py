@@ -10,10 +10,10 @@ import httpx
 import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
-from agent.router import Router
+from agent.router import Busy, Router
 from agent import preferences
 from agent.scheduler import DATABASE, Store, Scheduler, read_tasks
-from agent.timing import trace
+from agent.timing import mark, select, trace
 from agent.protocol import completion
 from configuration import DIALOGUE, Invalid
 from settings import load_settings
@@ -67,20 +67,22 @@ def make_app(cfg, transport=None, *, schedule_path=None, memory_path=None):
         n = headers.get('content-length', '')
         if not re.fullmatch(r"\d{1,6}", n) or int(n) > 256*1024 or "transfer-encoding" in headers:
             return JSONResponse({"error": "Body size"}, status_code=413)
-        if router.lock.locked():
-            return JSONResponse({"error": "Busy"}, status_code=429)
-        async with router.lock:
-            try:
-                body = await request.json()
-                if body.get("stream"):
-                    return JSONResponse({"error": "Use stream=false"}, status_code=400)
-                with trace():
+        try:
+            body = await request.json()
+            if body.get("stream"):
+                return JSONResponse({"error": "Use stream=false"}, status_code=400)
+            with trace():
+                try:
                     return await asyncio.wait_for(router.turn(body), 24)
-            except Invalid as e:
-                return completion(str(e))
-            except (httpx.HTTPError, KeyError, ValueError, IndexError, AttributeError, TypeError, TimeoutError) as e:
-                print("请求异常", type(e).__name__, getattr(getattr(e, 'response', None), 'status_code', ''), flush=True)
-                return completion("本次请求未能确认结果。")
+                except Busy:
+                    select("busy")
+                    mark("busy", "admission")
+                    return JSONResponse({"error": "Busy"}, status_code=429)
+        except Invalid as e:
+            return completion(str(e))
+        except (httpx.HTTPError, KeyError, ValueError, IndexError, AttributeError, TypeError, TimeoutError) as e:
+            print("请求异常", type(e).__name__, getattr(getattr(e, 'response', None), 'status_code', ''), flush=True)
+            return completion("本次请求未能确认结果。")
     return app
 
 

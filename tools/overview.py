@@ -1,6 +1,7 @@
 """按实体所属设备去重，区分主开关、充电端口及附加功能。"""
 import asyncio
 import httpx
+from agent import timing
 import re
 from configuration import DEVICES, Invalid
 from policy.validator import operations
@@ -57,6 +58,7 @@ async def room_overview(url, transport, kind, cat):
     if kind == "fragment":
         return "你是想问有哪些设备，还是哪些设备开着？"
     if not cat:
+        timing.mark("unavailable", "scope")
         return "暂时无法核对家里设备权限，没能查询。"
     if kind in ("list", "control"):
         names = {}
@@ -87,6 +89,7 @@ async def room_overview(url, transport, kind, cat):
     except TimeoutError:
         pass
     if area.catalog() != cat:
+        timing.mark("blocked", "scope")
         return "家里设备清单发生变化，请重新查询。"
     print("ROOM_POWER", kind, "read", len(results), "of", len(targets), flush=True)
     enabled, disabled, ports, closed, other, unknown = [], [], [], [], [], []
@@ -119,6 +122,7 @@ async def room_overview(url, transport, kind, cat):
     if other:
         lines.append("、".join(other))
     if unknown:
+        timing.mark("partial" if len(unknown) < len(targets) else "unavailable", "read")
         lines.append("、".join(unknown) + "状态未知")
     if no_power:
         lines.append("、".join(no_power) + "没有电源状态")

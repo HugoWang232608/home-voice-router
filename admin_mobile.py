@@ -1,5 +1,6 @@
-"""手机通过独立的局域网 HTTPS 入口配对。授权和一次性配对码只留在后台进程中。"""
+"""手机通过独立的局域网 HTTPS 入口配对。授权在本机保存，配对码和页面令牌仅在当前进程有效。"""
 import asyncio
+import hmac
 from contextlib import nullcontext, suppress
 from dataclasses import dataclass
 from ipaddress import IPv4Address, IPv4Interface
@@ -15,6 +16,7 @@ import time
 
 import uvicorn
 
+from admin_sessions import SESSION_TTL, SessionStore
 from admin_tls import NETWORKS, ensure_certificate
 from configuration import DATA_DIR, Invalid
 
@@ -47,7 +49,6 @@ NETWORK = ADDRESS.network if ADDRESS else None
 ORIGIN = f"https://{HOST}:{PORT}" if ADDRESS else ""
 DIRECTORY = DATA_DIR / "mobile"
 COOKIE = "__Host-xiaoai-phone"
-SESSION_TTL = 7 * 86400
 CODE_TTL = 300
 
 
@@ -105,14 +106,15 @@ class Listener(uvicorn.Server):
 @dataclass(frozen=True)
 class Login:
     csrf: str
-    expires: float
+    id: str
 
 
 class Mobile:
     def __init__(self, directory=DIRECTORY):
         self.directory = Path(directory)
         self.marker = self.directory / "enabled"
-        self.sessions = {}
+        self.store = SessionStore(self.directory)
+        self._page_key = secrets.token_bytes(32)
         self.fingerprint = ""
         self.server = self.runner = self.app = None
         self.next_check = 0
@@ -155,22 +157,19 @@ class Mobile:
         self.deadline = self.tries = 0
 
     def revoke(self):
-        self.sessions.clear()
         self._drop_code()
+        self.store.clear()
 
     def _expire(self):
-        now = time.monotonic()
-        if now >= self.deadline:
+        if time.monotonic() >= self.deadline:
             self._drop_code()
-        for key, login in list(self.sessions.items()):
-            if now >= login.expires:
-                del self.sessions[key]
 
     def status(self):
         self._expire()
+        sessions = self.store.list_active(int(time.time()))
         return dict(configured=bool(ADDRESS), enabled=self.enabled, online=self.online,
                     url=ORIGIN + "/" if ADDRESS else "",
-                    fingerprint=self.fingerprint, count=len(self.sessions),
+                    fingerprint=self.fingerprint, count=len(sessions), sessions=sessions,
                     qr=bool(qrcode and ADDRESS), code_active=self.code is not None)
 
     def issue(self):
@@ -181,7 +180,7 @@ class Mobile:
         self.deadline = time.monotonic() + CODE_TTL
         return {"code": self.code, "ttl": CODE_TTL}
 
-    def pair(self, value, old=None):
+    def pair(self, value, old=None, user_agent=""):
         self._expire()
         if not self.online or not self.code:
             raise Invalid("配对码已失效，请在后台主机上重新生成。")
@@ -193,16 +192,20 @@ class Mobile:
                 raise Invalid("尝试次数已用完，请在后台主机上重新生成配对码。")
             raise Invalid("配对码不正确，请重新输入。")
         self._drop_code()
-        self.sessions.pop(old, None)
-        if len(self.sessions) >= 12:
-            del self.sessions[next(iter(self.sessions))]
-        cookie = secrets.token_urlsafe(32)
-        self.sessions[cookie] = Login(secrets.token_urlsafe(32), time.monotonic()+SESSION_TTL)
-        return cookie
+        return self.store.add(old, user_agent, int(time.time()))
 
     def login(self, cookie):
-        self._expire()
-        return self.sessions.get(cookie) if self.online else None
+        if not self.online:
+            return None
+        # 每次按数据库复核授权，包括等待管理锁后的写请求。页面令牌不会写入磁盘。
+        sid = self.store.lookup(cookie, int(time.time()))
+        if sid:
+            return Login(hmac.digest(self._page_key, sid.encode("ascii"), "sha256").hex(), sid)
+        return None
+
+    def edit(self, sid, **changes):
+        self.store.edit(sid, int(time.time()), **changes)
+        return self.status()
 
     async def set_enabled(self, enabled):
         if type(enabled) is not bool:
@@ -213,7 +216,9 @@ class Mobile:
             if not enabled:
                 if self._marker():
                     self.marker.unlink()
+                # 先关闭入口，存储出错也不能继续接受请求。再次开启前还会清空旧授权。
                 await self._stop()
+                self.revoke()
                 return self.status()
             self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
             prior = self._marker()
@@ -221,6 +226,7 @@ class Mobile:
                 # 上次启用的地址或网段与当前设置不同，必须由本机用户再次主动启用。
                 if prior:
                     self.marker.unlink()
+                self.revoke()
                 fd = os.open(self.marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
                 with os.fdopen(fd, "w") as out:
                     out.write(f"{ORIGIN}/{NETWORK.prefixlen}\n")
@@ -228,7 +234,9 @@ class Mobile:
             return self.status()
 
     async def _stop(self):
-        self.revoke()
+        # 重启和网络短暂中断都只结束页面会话，保留已配对浏览器的固定到期时间。
+        self._drop_code()
+        self._page_key = secrets.token_bytes(32)
         self.fingerprint = ""
         if self.runner:
             self.server.should_exit = True
@@ -244,6 +252,7 @@ class Mobile:
         if self.online and time.monotonic() < self.next_check:
             return
         try:
+            self.store.prepare()
             cert, key, fingerprint = await asyncio.to_thread(ensure_certificate, self.directory, HOST)
             self.next_check = time.monotonic()+86400
             if self.online and fingerprint == self.fingerprint:

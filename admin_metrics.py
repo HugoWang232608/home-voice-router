@@ -22,17 +22,25 @@ ROUTES = {
     "local", "home", "chat", "web", "sensor", "overview", "native", "native_result",
     "schedule_list", "schedule_cancel", "schedule_create", "schedule_blocked",
     "relative", "followup", "memory", "memory_save", "memory_get", "memory_list",
-    "memory_apply", "memory_clear", "memory_forget",
+    "memory_apply", "memory_clear", "memory_forget", "busy",
 }
+OUTCOMES = {"ok", "verified", "sent", "unconfirmed", "failed", "partial", "unavailable", "timeout",
+            "empty", "blocked", "pending", "busy", "queued", "cancelled", "unknown", "disabled"}
+STAGES = {"search", "fetch", "model", "read", "write", "readback", "scope", "storage", "scheduler", "admission"}
+NUMBERS = ("ms", "llm", "ha", "web", "tools", "entities", "model_calls",
+           "search_calls", "fetch_calls", "search_ms", "fetch_ms")
 STATUSES = {"ok", "Invalid", "TimeoutError", "ReadTimeout", "HTTPStatusError", "Failure",
             "ConnectError", "ConnectTimeout", "ValueError", "TypeError", "KeyError"}
 STAMP = r"(?P<date>[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}) "
 ROUTER = re.compile(
-    STAMP + r"ROUTER_TIMING route=(?P<route>[a-z_]{1,32}) tools=[0-9]{1,5} entities=[0-9]{1,6} "
-    r"(?:path=(?P<path>normal|direct|cache|timeout) model_calls=[0-9]{1,4} "
-    r"search_calls=[0-9]{1,4} fetch_calls=[0-9]{1,4} search_ms=[0-9]{1,9} fetch_ms=[0-9]{1,9} )?"
+    STAMP + r"ROUTER_TIMING route=(?P<route>[a-z_]{1,32}) tools=(?P<tools>[0-9]{1,5}) entities=(?P<entities>[0-9]{1,6}) "
+    # 旧版仅联网请求记录模型次数。出现 path 时必须有完整的联网计数。
+    r"(?:(?:path=(?P<path>normal|direct|cache|timeout) )?model_calls=(?P<model_calls>[0-9]{1,4}) "
+    r"(?(path)search_calls=(?P<search_calls>[0-9]{1,4}) fetch_calls=(?P<fetch_calls>[0-9]{1,4}) "
+    r"search_ms=(?P<search_ms>[0-9]{1,9}) fetch_ms=(?P<fetch_ms>[0-9]{1,9}) ))?"
     r"llm_ms=(?P<llm>[0-9]{1,9}) ha_ms=(?P<ha>[0-9]{1,9}) web_ms=(?P<web>[0-9]{1,9}) "
-    r"total_ms=(?P<ms>[0-9]{1,9}) status=(?P<status>[A-Za-z]{1,40})")
+    r"total_ms=(?P<ms>[0-9]{1,9}) status=(?P<status>[A-Za-z]{1,40})"
+    r"(?: outcome=(?P<outcome>[A-Za-z_]{1,32})(?: stage=(?P<stage>[A-Za-z_]{1,32}))?)?")
 ASR = re.compile(STAMP + r"ASR_TIMING status=(?P<status>[1-5][0-9]{2}) total_ms=(?P<ms>[0-9]{1,9})")
 JOB = re.compile(STAMP + r"SCHEDULE_RUN id=(?P<id>[1-9][0-9]{0,14}) status=(?P<status>[A-Za-z]{1,40})")
 
@@ -85,10 +93,14 @@ def metrics(log_dir=LOGS):
                         status = "error"
                     rows["jobs"].append(dict(ts=ts, id=int(m["id"]), status=status))
                     continue
-                rows["router"].append(dict(ts=ts, route=m["route"] if m["route"] in ROUTES else "other",
-                                           ms=int(m["ms"]), llm=int(m["llm"]), ha=int(m["ha"]),
-                                           web=int(m["web"]), path=m["path"] or "",
-                                           status=status if status in STATUSES else "error"))
+                row = dict(ts=ts, route=m["route"] if m["route"] in ROUTES else "other",
+                           path=m["path"] or "", status=status if status in STATUSES else "error")
+                row.update({key: int(m[key]) for key in NUMBERS if m[key] is not None})
+                if m["outcome"]:
+                    row["outcome"] = m["outcome"] if m["outcome"] in OUTCOMES else "unknown"
+                if m["stage"] in STAGES:
+                    row["stage"] = m["stage"]
+                rows["router"].append(row)
     return {name: sorted(items, key=lambda row: row["ts"], reverse=True)[:MAX_ROWS]
             for name, items in rows.items()}
 

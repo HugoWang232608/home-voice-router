@@ -315,7 +315,7 @@ class FlowTests(Fixtures, unittest.IsolatedAsyncioTestCase):
         self.assertIn("route=web tools=2 entities=0", rows[0])
         self.assertIn("route=local tools=0", rows[1])
         for row in rows:
-            self.assertRegex(row, r"llm_ms=\d+ ha_ms=\d+ web_ms=\d+ total_ms=\d+ status=ok$")
+            self.assertRegex(row, r"llm_ms=\d+ ha_ms=\d+ web_ms=\d+ total_ms=\d+ status=ok outcome=ok$")
             for private in ("查一下", "空调", "private_test", "synthetic", "科技新闻", *IDS.values()):
                 self.assertNotIn(private, row)
 

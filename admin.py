@@ -110,7 +110,7 @@ def make_app(data=None, *, mobile=None):
                    "memory/save": {"slot", "value", "revision"}, "memory/forget": {"slot", "revision"},
                    "settings": {"values", "revision"}, "restart": {"target"},
                    "mobile/code": set(), "mobile/revoke": set(), "mobile/toggle": {"enabled"},
-                   "logout": set()}
+                   "mobile/rename": {"id", "name"}, "mobile/remove": {"id"}, "logout": set()}
     readers = {"overview": lambda: dashboard(data), "devices": devices, "tasks": data.tasks,
                "memory": data.memory, "logs": admin_metrics.metrics, "settings": admin_settings.snapshot}
 
@@ -133,7 +133,10 @@ def make_app(data=None, *, mobile=None):
                     or request.scope.get("server") != (lan.HOST, lan.PORT)
                     or path.startswith("/api/mobile") or path == "/assets/phone-qr.svg"):
                 return problem("不允许通过此入口访问。", 403)
-            request.state.login = mobile.login(request.cookies.get(lan.COOKIE))
+            try:
+                request.state.login = mobile.login(request.cookies.get(lan.COOKIE))
+            except Invalid:
+                return problem("暂时无法核实手机授权，请在本机检查管理后台。", 503)
             if (not request.state.login and path.startswith("/assets/")
                     and path.removeprefix("/assets/") not in PUBLIC):
                 return problem("请先配对。", 401)
@@ -196,7 +199,7 @@ def make_app(data=None, *, mobile=None):
             return problem("配对请求格式错误。")
         if type(body) is not dict or set(body) != {"code"}:
             return problem("请输入配对码。")
-        cookie = mobile.pair(body["code"], request.cookies.get(lan.COOKIE))
+        cookie = mobile.pair(body["code"], request.cookies.get(lan.COOKIE), request.headers.get("user-agent", ""))
         response = JSONResponse({"ok": True})
         response.set_cookie(lan.COOKIE, cookie, max_age=lan.SESSION_TTL,
                             path="/", secure=True, httponly=True, samesite="strict")
@@ -214,14 +217,20 @@ def make_app(data=None, *, mobile=None):
             return problem("资源不存在。", 404)
         return FileResponse(STATIC / name)
 
+    def revoked(request):
+        # Router 重启等慢操作可能让读写排队，取得管理锁后再核实本次授权。
+        return request.state.mobile and mobile.login(request.cookies.get(lan.COOKIE)) != request.state.login
+
     @app.get("/api/{name}")
-    async def read(name: str):
+    async def read(name: str, request: Request):
         if name == "mobile" and mobile:
             return mobile.status()
         if name not in readers:
             return problem("接口不存在。", 404)
         if name in ("settings", "memory"):
             async with lock:
+                if revoked(request):
+                    return problem("手机授权已失效，请重新配对。", 401)
                 if name == "memory":
                     await asyncio.to_thread(check_memory)
                 return await asyncio.to_thread(readers[name])
@@ -244,10 +253,14 @@ def make_app(data=None, *, mobile=None):
                 return mobile.issue()
             if action == "mobile/toggle":
                 return await mobile.set_enabled(body["enabled"])
+            if action == "mobile/rename":
+                return mobile.edit(body["id"], name=body["name"])
+            if action == "mobile/remove":
+                return mobile.edit(body["id"], remove=True)
             mobile.revoke()
             return mobile.status()
         if action == "logout":
-            mobile.sessions.pop(request.cookies.get(lan.COOKIE), None)
+            mobile.store.logout(request.cookies.get(lan.COOKIE))
             response = JSONResponse({"ok": True})
             response.delete_cookie(lan.COOKIE, path="/", secure=True, httponly=True, samesite="strict")
             return response
@@ -260,7 +273,7 @@ def make_app(data=None, *, mobile=None):
                 text = f"最近对话历史：\n用户：{prior}\n当前用户：{text}"
             return {"answer": await explain(text)}
         async with lock:
-            if request.state.mobile and mobile.login(request.cookies.get(lan.COOKIE)) is not request.state.login:
+            if revoked(request):
                 return problem("手机授权已失效，请重新配对。", 401)
             if action.startswith("memory/"):
                 await asyncio.to_thread(check_memory)

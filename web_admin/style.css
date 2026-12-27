@@ -80,8 +80,9 @@ header{min-height:88px}
 .chip{color:#109768;border-radius:20px;background:#e9f9f1;padding:4px 9px;font-size:12px;gap:6px;white-space:nowrap;line-height:1.4;font-weight:500}
 .chip i{display:block;width:6px;height:6px;background:#22b681;border-radius:50%}
 .chip.bad{background:#fff1f1;color:#cb495c}
+.chip.warned{background:#fff4df;color:#aa6209}
 .chip.idle{background:#f1f3f9;color:#728198}
-.chip.bad i,.chip.idle i{background:currentColor}
+.chip.bad i,.chip.idle i,.chip.warned i{background:currentColor}
 .tile{height:40px;width:40px;border-radius:12px;flex-shrink:0}
 .violet{background:#efedff;color:#6257eb}
 .blue{background:#eaf3ff;color:#438cf5}
@@ -129,6 +130,22 @@ td .tile{width:28px;height:28px;border-radius:8px}
 td .tile svg{width:16px;height:16px}
 td small{background:#f4f5fa;font-size:11px;padding:2px 6px;border-radius:5px}
 td .chip{background:transparent;padding:0;min-width:50px}
+.requests tbody tr{cursor:pointer}
+.requests tbody tr:hover,.requests tbody tr:focus-within{background:#f8f9ff}
+.requests td:first-child{padding-block:0}
+.requests button{padding-block:12px}
+.requests td:last-child>svg{margin-left:7px;color:var(--muted)}
+.requestTitle{display:flex;align-items:center;gap:12px}
+.requestTitle small{display:block;margin-top:3px}
+.requestTitle .chip{margin-left:auto}
+.requestMetrics{margin:20px 0 0;font-size:13px}
+.requestMetrics div{display:flex;justify-content:space-between;gap:8px;align-items:baseline;padding:9px 0;border-top:1px solid var(--line)}
+.requestMetrics dt,.metricNote{color:#68758c}
+.requestMetrics dd{font-weight:550;margin:0}
+.requestMetrics small{margin-right:18px}
+.requestMetrics div:last-child{background:#f4f5ff;border:0;border-radius:9px;margin-top:6px;padding:12px}
+.requestMetrics div:last-child dt,.requestMetrics div:last-child dd{color:#4b47ca;font-weight:600}
+.metricNote{font-size:12px;margin-top:14px}
 .empty{display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:185px;text-align:center;padding:20px 25px;gap:7px}
 .listcard>.empty{min-height:250px}
 .empty strong{margin-top:6px;font-size:15px}
@@ -231,6 +248,8 @@ dialog .info{margin-top:17px}
  header{min-height:76px}
 }
 @media(max-width:820px){
+ .requests :is(th,td):nth-child(n+3):nth-last-child(n+3){display:none}
+ .requests button small{display:none}
  .split,.columns{grid-template-columns:minmax(0,1fr)}
  .stats{grid-template-columns:repeat(2,minmax(0,1fr))}
  .metric>svg{display:block}
@@ -315,6 +334,20 @@ dialog .info{margin-top:17px}
 #phoneCode{text-align:center;background:#f1f2ff;border-radius:12px;padding:13px;margin-bottom:12px;color:#5851c9}
 #phoneCode strong{display:block;user-select:all;font:600 28px/1.35 ui-monospace,monospace;letter-spacing:.11em}
 #phoneCode small{display:block;color:#666b9c;margin-top:3px}
+#pairedSection{margin-top:18px;padding-top:16px;border-top:1px solid var(--line)}
+#pairedSection h3{display:flex;align-items:center;justify-content:space-between;font-size:14px;font-weight:600;margin:0 0 4px}
+#pairedDevices{list-style:none;padding:0}
+#pairedDevices li,#pairedDevices form{display:flex;align-items:center;gap:12px;min-width:0}
+#pairedDevices li{padding:12px 0}
+#pairedDevices li+li{border-top:1px solid var(--line)}
+#pairedDevices li:last-child{padding-bottom:0}
+#pairedDevices .tile{width:34px;height:38px;border-radius:10px}
+#pairedDevices button{white-space:nowrap;min-height:36px}
+#pairedDevices form{width:100%}
+#pairedDevices input,.pairedInfo{flex:1;min-width:0}
+.pairedInfo{overflow-wrap:anywhere}
+.pairedInfo small{display:block;margin-top:3px;color:#68758c}
+.pairedInfo small span{white-space:nowrap}
 .phoneActions{justify-content:space-between;flex-wrap:wrap;margin-top:18px;border-top:1px solid var(--line);padding-top:16px}
 .phoneActions button:last-child{margin-left:auto}
 /* 仅在局域网登录入口显示 */
@@ -345,7 +378,16 @@ dialog .info{margin-top:17px}
  .scroll td:first-child{background:#fff}
  .scroll td:first-child .inline{gap:6px}
  .scroll td:first-child .inline small{display:none}
+ .scroll table.requests{min-width:0}
+ .scroll .requests :is(th,td){padding-inline:8px}
+ .requests :is(th,td):nth-last-child(2){display:none}
+ .requests td:nth-child(2){white-space:normal;font-size:12px}
+ .requests td:last-child>svg{margin-left:3px}
+ .requests button{min-height:56px}
+ .requestMetrics small{margin-right:10px}
  #mobilePanel{padding:18px}
+ #pairedDevices li,#pairedDevices form{gap:10px}
+ #pairedDevices .tile{display:none}
  .phoneAddress{padding:12px;gap:12px}
  .phoneAddress img{width:104px;height:104px}
  .pairCard{padding:24px}
@@ -353,9 +395,16 @@ dialog .info{margin-top:17px}
 @media(max-width:412px){
  #tools:has(#phone) #refresh{display:none}
  #phone svg,#phone+#add svg{display:none}
+ #pairedDevices li{display:grid;grid-template-columns:1fr auto auto;gap:6px 16px}
+ #pairedDevices form,.pairedInfo{grid-column:1/-1}
+ #pairedDevices .rename{grid-column:2}
  .phoneAddress{flex-direction:column;text-align:center}
  .phoneAddress img{width:124px;height:124px}
  .phoneActions{gap:7px}
  .phoneActions button{padding-inline:4px}
+}
+@media(max-width:355px){
+ .requests button .tile{display:none}
+ .requestTitle .tile{display:none}
 }
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}

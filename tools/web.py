@@ -6,6 +6,7 @@ import re
 import time
 import unicodedata
 import httpx
+from agent import timing
 from configuration import ZONE
 
 SEARCH_URL = "https://api.deepseek.com/v1/tools/search"
@@ -106,6 +107,7 @@ def summarize_results(query, results):
     return {"query": query, "results": rows}
 
 
+@timing.measure("search")
 async def search(key, transport, query):
     async with connection(transport) as client:
         response = await client.post(SEARCH_URL, headers={"Authorization": "Bearer " + key},
@@ -117,6 +119,7 @@ async def search(key, transport, query):
         return summarize_results(query, data["results"])
 
 
+@timing.measure("fetch")
 async def fetch(key, transport, url):
     async with connection(transport) as client:
         response = await client.post(FETCH_URL, headers={"Authorization": "Bearer " + key},

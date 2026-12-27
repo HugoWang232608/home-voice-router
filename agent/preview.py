@@ -1,7 +1,7 @@
 """Run the same router on one sentence with no network credentials or device calls."""
 import httpx
 from agent.router import Router
-from agent.protocol import completion
+from tools.control import PlanResult
 from configuration import DIALOGUE, Invalid
 from tools.web import public_query
 
@@ -15,10 +15,10 @@ class Preview(Router):
 
         super().__init__({"path": "/preview", "deepseek_key": "preview"}, httpx.MockTransport(blocked))
 
-    async def run_plan(self, plan):
+    async def execute_plan(self, plan):
         if all(q.op == "status" for q in plan):
-            return completion("本地只读查询 → " + "、".join(q.entry.title for q in plan))
-        return completion("本地操作预览 → " + "、".join(q.label() for q in plan))
+            return PlanResult("本地只读查询 → " + "、".join(q.entry.title for q in plan))
+        return PlanResult("本地操作预览 → " + "、".join(q.label() for q in plan))
 
     async def summarize(self, raw, current):
         return raw

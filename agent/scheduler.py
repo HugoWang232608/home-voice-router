@@ -16,6 +16,7 @@ from tools.discovery import catalog
 
 DATABASE = DATA_DIR / "schedules.sqlite3"
 GRACE_SECONDS = 10
+MAX_PARALLEL = 4
 
 
 def local_now():
@@ -120,14 +121,20 @@ class Store:
                 if removed.rowcount != 1:
                     raise Invalid("任务已变化，请重新查询。")
 
-    def ready(self, now):
-        return self.db.execute("SELECT 1 FROM jobs WHERE due<=? LIMIT 1", (now.timestamp(),)).fetchone()
+    def due(self, now):
+        for row in self.db.execute("SELECT * FROM jobs WHERE due<=? ORDER BY due,id", (now.timestamp(),)):
+            yield from_row(row)
 
-    def claim(self, now):
+    def claim(self, now, candidate=None):
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
-            row = self.db.execute("SELECT * FROM jobs WHERE due<=? ORDER BY due,id LIMIT 1",
-                                  (now.timestamp(),)).fetchone()
+            if candidate is None:
+                row = self.db.execute("SELECT * FROM jobs WHERE due<=? ORDER BY due,id LIMIT 1",
+                                      (now.timestamp(),)).fetchone()
+            else:
+                # 只领取选中且仍到期的这一轮。被取消、被另一进程领取或已推进到下次时都跳过。
+                row = self.db.execute("SELECT * FROM jobs WHERE id=? AND due=? AND due<=?",
+                                      (candidate.id, int(candidate.when.at.timestamp()), now.timestamp())).fetchone()
             if row is None:
                 return None
             task = from_row(row)
@@ -171,19 +178,47 @@ class Scheduler:
         self.store, self.execute, self.lock, self.clock = store, execute, lock, clock
         self.started = clock()
 
-    async def tick(self):
-        while self.store.ready(self.clock()):
-            async with self.lock:
+    def _missed(self, task, now):
+        return task.when.at < self.started or (now - task.when.at).total_seconds() > GRACE_SECONDS
+
+    def _candidate(self):
+        now = self.clock()
+        snapshot = None
+        for task in self.store.due(now):
+            if isinstance(self.lock, asyncio.Lock):
+                # 兼容仍在传入单锁的调用方。
+                return None if self.lock.locked() else (task, None)
+            if self._missed(task, now):
+                return task, set()
+            try:
+                # 每轮选取仅取一次快照，避免逐个扫描繁忙设备时重复读取 HA 注册表。
+                if snapshot is None:
+                    snapshot = catalog()
+                owners = {snapshot[action["device"]].owner for action in task.actions}
+            except (Invalid, KeyError, TypeError):
+                # 领取后会再次核验。未锁定任何设备的任务绝不会下发。
+                return task, set()
+            if not self.lock.busy(owners):
+                return task, owners
+        return None
+
+    async def _drain(self):
+        # 只领取能立即执行的任务，繁忙设备的任务留在队列内，仍可查询及取消。
+        while candidate := self._candidate():
+            target, owners = candidate
+            gate = self.lock if owners is None else self.lock.hold(owners)
+            async with gate:
                 now = self.clock()
-                task = self.store.claim(now)
+                task = self.store.claim(now, target)
                 if task is None:
-                    return
-                late = (now - task.when.at).total_seconds()
-                if task.when.at < self.started or late > GRACE_SECONDS:
+                    continue
+                if self._missed(task, now):
                     status = "missed"
                 else:
                     try:
                         plan = task.plan()
+                        if owners is not None and owners != {step.entry.owner for step in plan}:
+                            raise Invalid("定时设备的身份已变化。")
                         async with asyncio.timeout(18):
                             await self.execute(plan)
                         status = "verified"
@@ -192,12 +227,23 @@ class Scheduler:
                 print(time.strftime("%F %T"), "SCHEDULE_RUN", f"id={task.id} status={status}", flush=True)
             await asyncio.sleep(0)
 
-    async def run(self):
-        print("SCHEDULE_READY", ZONE.key, flush=True)
+    async def tick(self):
+        async with asyncio.TaskGroup() as group:
+            for _ in range(MAX_PARALLEL):
+                group.create_task(self._drain())
+
+    async def _worker(self):
         while True:
             try:
-                await self.tick()
+                await self._drain()
             except Exception as exc:
                 print("SCHEDULE_ERROR", type(exc).__name__, flush=True)
                 await asyncio.sleep(10)
             await asyncio.sleep(0.5)
+
+    async def run(self):
+        print("SCHEDULE_READY", ZONE.key, flush=True)
+        # 独立轮询使后到期的其他设备不必等待上一批完成。退出时一并取消并回收所有 worker。
+        async with asyncio.TaskGroup() as group:
+            for _ in range(MAX_PARALLEL):
+                group.create_task(self._worker())

@@ -1,4 +1,5 @@
 """手机入口回归。通过内存 ASGI 客户端访问，未启动监听，数据只写临时目录。"""
+import asyncio
 from pathlib import Path
 import re
 import tempfile
@@ -108,10 +109,28 @@ class MobileHTTPTests(Fixtures, unittest.IsolatedAsyncioTestCase):
                                                       return_value=True))
         self.online = self.enterContext(patch.object(Mobile, "online", new_callable=PropertyMock,
                                                      return_value=True))
+        await self.start_app()
+
+    async def start_app(self):
         self.app = admin.make_app(data=self.data, mobile=self.mobile)
         self.mac = await self.client("127.0.0.1", MAC)
         self.mac.headers[SESSION] = await self.token(self.mac)
         self.phone = await self.client()
+
+    async def restart(self):
+        # 模拟浏览器沿用原 Cookie，服务端进程仅保留临时目录内的数据。
+        previous = self.phone
+        await self.mobile._stop()
+        self.mobile = Mobile(self.mobile.directory)
+        await self.start_app()
+        self.phone.cookies.update(previous.cookies)
+
+    async def sessions(self):
+        response = await self.mac.get("/api/mobile")
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertEqual(data["count"], len(data["sessions"]))
+        return data["sessions"]
 
     async def client(self, peer=CLIENT, origin=LAN):
         transport = httpx.ASGITransport(app=self.app, client=(peer, 49152))
@@ -144,10 +163,11 @@ class MobileHTTPTests(Fixtures, unittest.IsolatedAsyncioTestCase):
         result = await client.post("/pair", json={"code": code})
         self.assertEqual(result.status_code, 200)
         self.assertTrue(result.json()["ok"])
-        cookie = result.headers["set-cookie"].lower()
+        cookie = result.headers["set-cookie"].partition(";")[2].lower()
         for attribute in ("httponly", "secure", "samesite=strict", "path=/"):
             self.assertIn(attribute, cookie)
         self.assertNotIn("domain=", cookie)
+        self.assertIn(f"max-age={90 * 86400}", cookie)
         self.assertEqual(result.headers["cache-control"], "no-store")
         self.denied(await client.get("/api/tasks"))  # 单独的 Cookie 不足以访问 API。
         client.headers[SESSION] = await self.token(client)
@@ -253,10 +273,128 @@ class MobileHTTPTests(Fixtures, unittest.IsolatedAsyncioTestCase):
             clock.monotonic.return_value = time.monotonic() + 301
             self.denied(await self.phone.post("/pair", json={"code": code}))
         await self.pair()
+        row, = await self.sessions()
+        self.assertEqual(row["expires_at"] - row["created_at"], 90 * 86400)
         with patch("admin_mobile.time", wraps=time) as clock:
-            clock.monotonic.return_value = time.monotonic() + 7*86400 + 1
+            clock.time.return_value = row["expires_at"] - 1
+            self.assertEqual((await self.phone.get("/api/tasks")).status_code, 200)
+            seen, = await self.sessions()
+            self.assertGreater(seen["last_seen"], row["last_seen"])
+            self.assertEqual(seen["expires_at"], row["expires_at"])
+            clock.time.return_value = row["expires_at"]
             self.denied(await self.phone.get("/api/tasks"))
-            self.assertEqual((await self.mac.get("/api/mobile")).json()["count"], 0)
+            self.assertEqual(await self.sessions(), [])
+        await self.restart()
+        self.assertIn("pair.js", (await self.phone.get("/")).text)
+
+    async def test_restart_preserves_cookie_only_and_reissues_csrf(self):
+        await self.pair()
+        old_csrf = self.phone.headers[SESSION]
+        cookie = next(iter(self.phone.cookies.values()))
+        code = await self.code()
+        await self.restart()
+        self.denied(await self.phone.post("/pair", json={"code": code}))
+        self.denied(await self.phone.get("/api/tasks", headers={SESSION: old_csrf}))
+        self.phone.headers[SESSION] = await self.token(self.phone)
+        self.assertNotEqual(self.phone.headers[SESSION], old_csrf)
+        self.assertEqual((await self.phone.get("/api/tasks")).status_code, 200)
+        database = self.mobile.directory / "sessions.sqlite3"
+        self.assertEqual(database.stat().st_mode & 0o077, 0)
+        for value in (cookie, old_csrf, self.phone.headers[SESSION]):
+            self.assertFalse(value.encode() in database.read_bytes())
+        self.assertEqual(len(await self.sessions()), 1)
+
+    async def test_rename_and_revoke_one_browser_without_affecting_another(self):
+        self.phone.headers["User-Agent"] = "Mozilla/5.0 (iPhone) Version/18.0 Mobile/15E148 Safari/604.1"
+        await self.pair()
+        first, = await self.sessions()
+        self.assertEqual(set(first), {"id", "name", "browser", "created_at", "last_seen", "expires_at"})
+        self.assertRegex(first["id"], r"^[0-9a-f]{32}$")
+        self.assertIn("Safari", first["browser"])
+        other = await self.client()  # 同一地址的第二个浏览器。
+        await self.pair(other)
+        rename = {"id": first["id"], "name": "  我的手机  "}
+        remove = {"id": first["id"]}
+        self.denied(await self.phone.post("/api/mobile/rename", json=rename))
+        self.denied(await self.phone.post("/api/mobile/remove", json=remove))
+        renamed = await self.mac.post("/api/mobile/rename", json=rename)
+        self.assertEqual(renamed.status_code, 200)
+        self.assertEqual(renamed.json()["count"], 2)
+        await self.restart()
+        rows = {s["id"]: s["name"] for s in await self.sessions()}
+        self.assertEqual(rows[first["id"]], "我的手机")
+        self.assertEqual(list(rows.values()).count("我的手机"), 1)
+        self.phone.headers[SESSION] = await self.token(self.phone)
+        result = await self.mac.post("/api/mobile/remove", json=remove)
+        self.assertEqual(result.status_code, 200)
+        survivor, = result.json()["sessions"]
+        self.assertNotEqual(survivor["id"], first["id"])
+        self.denied(await self.phone.get("/api/tasks"))
+        await self.restart()
+        self.assertIn("pair.js", (await self.phone.get("/")).text)
+        remaining = await self.client()
+        remaining.cookies.update(other.cookies)
+        remaining.headers[SESSION] = await self.token(remaining)
+        self.assertEqual((await remaining.get("/api/tasks")).status_code, 200)
+
+    async def test_invalid_device_management_requests_do_not_change_sessions(self):
+        await self.pair()
+        row, = await self.sessions()
+        for name in ("", "   ", "手机\n浏览器", "多" * 33, None, 3):
+            self.denied(await self.mac.post("/api/mobile/rename", json={"id": row["id"], "name": name}))
+        for invalid in (None, 1, " ", "not-an-id"):
+            self.denied(await self.mac.post("/api/mobile/remove", json={"id": invalid}))
+        self.assertEqual(await self.sessions(), [row])
+        self.assertEqual((await self.phone.get("/api/tasks")).status_code, 200)
+
+    async def test_logout_revoke_and_disabling_survive_restart(self):
+        for action in ("logout", "revoke", "disable"):
+            with self.subTest(action=action):
+                await self.pair()
+                saved = httpx.Cookies(self.phone.cookies)
+                if action == "logout":
+                    result = await self.phone.post("/api/logout", json={})
+                elif action == "disable":
+                    result = await self.mac.post("/api/mobile/toggle", json={"enabled": False})
+                else:
+                    result = await self.mac.post("/api/mobile/revoke", json={})
+                self.assertEqual(result.status_code, 200)
+                await self.restart()
+                self.phone.cookies.update(saved)
+                self.assertIn("pair.js", (await self.phone.get("/")).text)
+                self.assertEqual(await self.sessions(), [])
+
+    async def test_revocation_is_checked_again_after_waiting_for_admin_lock(self):
+        await self.pair()
+        row, = await self.sessions()
+        entered, release, waiting = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+        async def pause(_):
+            entered.set()
+            await release.wait()
+            return {}
+
+        original = self.mobile.login
+
+        def observe(cookie):
+            login = original(cookie)
+            if login:
+                waiting.set()
+            return login
+
+        with patch.object(self.data, "preview_task", side_effect=pause), patch.object(self.mobile, "login", observe):
+            busy = asyncio.create_task(self.mac.post("/api/tasks/preview", json={"text": "test"}))
+            try:
+                await asyncio.wait_for(entered.wait(), 2)
+                queued = asyncio.create_task(self.phone.get("/api/settings"))
+                await asyncio.wait_for(waiting.wait(), 2)
+                self.assertFalse(queued.done())
+                result = await self.mac.post("/api/mobile/remove", json={"id": row["id"]})
+                self.assertEqual(result.status_code, 200)
+            finally:
+                release.set()
+                await busy
+            self.assertEqual((await queued).status_code, 401)
 
     async def test_paired_phone_and_mac_share_test_database_without_actuation(self):
         await self.pair()

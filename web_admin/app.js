@@ -40,6 +40,18 @@ async function api(url, params){
   let res
   try { res=await fetch('/api/'+url,init) }
   catch{ throw Error('未收到后台响应，请刷新页面核对结果。') }
+  if(res.status===401&&mode==='mobile'&&url==='logout'){
+    // 旧页面可能遇到后台重启。只为退出登录刷新一次页面令牌，其他写入不重试。
+    const page=await fetch('/',{cache:'no-store',redirect:'error',signal:AbortSignal.timeout(10000)})
+    if(!page.ok)throw Error('暂时无法核实登录状态，请刷新后重新退出。')
+    const current=new DOMParser().parseFromString(await page.text(),'text/html')
+    const token=$('meta[name=session]',current)?.content
+    if(!token&&$('#pairForm',current))return {ok:true}
+    if(!token)throw Error('无法核实登录状态，请刷新后再试。')
+    headers['X-XiaoAI-Session']=token
+    res=await fetch('/api/logout',init)
+    if(res.status===401)throw Error('退出未完成，请刷新页面后重新退出。')
+  }
   if(res.status===401){
     if(mode==='mobile'){dirty=false;location.reload()}
     throw Error('页面会话已失效，请重新加载。')
@@ -128,12 +140,14 @@ function connectPhone(){
   async function run(action='',payload){
     const current=++version
     warning.hidden=true
-    $$('button',body).forEach(b=>b.disabled=true)
+    $$('button,input',body).forEach(b=>b.disabled=true)
     try{
       const result=await api('mobile'+action,payload)
       if(!mobilePanel.open||current!==version)return
       if(action==='/code')showCode(result)
-      else render(result)
+      else if((action==='/rename'||action==='/remove')&&result.enabled&&result.online===!!$('#generate',body)){
+        showSessions(result,action==='/rename'?payload.id:null)
+      }else render(result)
     }catch(err){
       if(!mobilePanel.open||current!==version)return
       warning.textContent=err.message
@@ -143,7 +157,71 @@ function connectPhone(){
         $('#retryPhone').onclick=()=>run()
       }
     }finally{
-      if(current===version)$$('button',body).forEach(b=>b.disabled=false)
+      if(current===version)$$('button,input',body).forEach(b=>b.disabled=false)
+    }
+  }
+  function showSessions({count,sessions=[]},saved){
+    $('#phoneCount',body).textContent=count
+    const list=$('#pairedDevices',body)
+    if(!list)return
+    // 配对码轮询和单台设备操作只更新列表，保留未提交的设备名和正在显示的配对码。
+    const old=new Map([...list.children].map(row=>[row.dataset.id,row]))
+    for(const item of sessions){
+      let row=old.get(item.id)
+      old.delete(item.id)
+      if(!row){
+        row=document.createElement('li')
+        row.dataset.id=item.id
+        list.append(row)
+      }
+      if(item.id===saved||!$('form',row))showDevice(row,item)
+    }
+    for(const row of old.values())row.remove()
+    list.parentElement.hidden=!sessions.length
+  }
+  function showDevice(row,item){
+    const {id,name,browser,last_seen,expires_at}=item
+    const now=Date.now()/1000
+    const minutes=Math.floor((now-last_seen)/60)
+    const seen=minutes<1?'刚刚':minutes<60?minutes+' 分钟前':minutes<1440?Math.floor(minutes/60)+' 小时前':fmt(last_seen,true).slice(0,11)+' '
+    const left=expires_at-now
+    const remaining=left<=0?'已过期':left<86400?'剩余不足 1 天':'剩余 '+Math.ceil(left/86400)+' 天'
+    row.innerHTML=`${tile('phone')}
+      <div class="pairedInfo"><strong><bdi>${html(name)}</bdi></strong>
+      <small>${html(browser)} · ${seen}访问 · <span title="${fmt(expires_at,true)} 到期">${remaining}</span></small></div>
+      <button type="button" class="textbtn rename" aria-label="重命名「${html(name)}」">重命名</button>
+      <button type="button" class="textbtn red" aria-label="撤销「${html(name)}」">撤销</button>`
+    $('.red',row).onclick=()=>{
+      if(window.confirm(`确定撤销「${name}」的授权吗？这个浏览器需要重新配对，其他设备不受影响。`))run('/remove',{id})
+    }
+    $('.rename',row).onclick=()=>{
+      row.innerHTML=`<form>
+        <input type="text" aria-label="设备名称" required placeholder="设备名称，最多 32 个字符" autocomplete="off">
+        <button type="button" class="textbtn">取消</button>
+        <button type="submit" class="btn primary">保存</button></form>`
+      const input=$('input',row)
+      input.value=name
+      input.focus()
+      input.select()
+      input.oninput=()=>input.setCustomValidity('')
+      const cancel=()=>{
+        warning.hidden=true
+        showDevice(row,item)
+        $('.rename',row).focus()
+      }
+      $('button',row).onclick=cancel
+      input.onkeydown=e=>{
+        if(e.key==='Escape'&&!e.isComposing){e.preventDefault();cancel()}
+      }
+      $('form',row).onsubmit=e=>{
+        e.preventDefault()
+        const value=input.value.trim()
+        if(!value||[...value].length>32){
+          input.setCustomValidity('设备名称应为 1 到 32 个字符。')
+          input.reportValidity()
+        }else if(value===name)cancel()
+        else run('/rename',{id,name:value})
+      }
     }
   }
   function showCode({code,ttl}){
@@ -174,7 +252,7 @@ function connectPhone(){
         const status=await api('mobile')
         if(!mobilePanel.open||current!==version||!target.isConnected)return
         if(!status.online||!status.enabled)return render(status)
-        $('#phoneCount').textContent=status.count
+        if(!status.code_active||String(status.count)!==$('#phoneCount',body).textContent)showSessions(status)
         if(!status.code_active)expire('配对码已使用或失效。')
       }catch{
         if(current===version&&target.isConnected)expire('暂时无法核实配对状态，请重新打开弹窗。')
@@ -182,7 +260,8 @@ function connectPhone(){
     },4000)
     tick()
   }
-  function render({configured,enabled,online,count,url,qr,fingerprint}){
+  function render(status){
+    const {configured,enabled,online,url,qr,fingerprint}=status
     stop()
     if(!configured){
       body.innerHTML=`<div class="phoneStatus">${chip('尚未配置','idle')}</div>
@@ -193,7 +272,7 @@ function connectPhone(){
     }
     const ready=enabled&&online
     body.innerHTML=`<div class="phoneStatus">${chip(ready?'已开启':enabled?'等待连接':'已关闭',ready?'ok':'idle')}
-      <span>有效登录 <b id="phoneCount">${html(count)}</b> 个</span></div>
+      <span aria-live="polite">有效登录 <b id="phoneCount"></b> 个</span></div>
       ${ready?`<div class="phoneAddress">
         ${qr?'<img width="124" height="124" src="/assets/phone-qr.svg" alt="手机登录网址二维码">':''}
         <div><strong>让手机和电脑连接同一局域网</strong>
@@ -204,12 +283,17 @@ function connectPhone(){
           <code>${html(fingerprint)}</code></details>
         <div id="phoneCode" hidden></div>
         ${btn('generate','生成配对码','phone')}
-        ${info('配对成功后可管理任务、记忆和系统设置。登录有效期为 7 天，重启管理后台后需要重新配对。')}`:
+        ${info('配对后可管理任务、记忆和系统设置。授权有效期为 90 天，重启后台后仍有效。')}`:
         `<p class="detail">${enabled?'局域网服务尚未就绪，请检查主机网络、地址和 HTTPS 端口，稍后刷新。':'手机访问已关闭。本机控制台仍可正常使用。'}</p>`}
+      <section id="pairedSection" hidden>
+        <h3>已配对设备 <small>每个浏览器独立授权</small></h3>
+        <ul id="pairedDevices"></ul>
+      </section>
       <div class="phoneActions">
         ${enabled?btn('revoke','撤销所有手机',null,'textbtn red'):''}
         ${enabled&&!online?btn('retryPhone','刷新','refresh','secondary'):''}
         ${btn('togglePhone',enabled?'关闭手机访问':'开启手机访问',null,enabled?'secondary':'primary')}</div>`
+    showSessions(status)
     const qrImage=$('img',body)
     if(qrImage)qrImage.onerror=()=>{
       if(!body.contains(qrImage))return
@@ -300,24 +384,89 @@ const routes = {
   schedule_create:['创建定时','tasks','orange'],schedule_list:['查询定时','tasks','orange'],schedule_cancel:['取消定时','tasks','orange'],
   memory:['长期记忆','memory','rose'], memory_save:['保存记忆','memory','rose'],memory_get:['查询记忆','memory','rose'],
   memory_list:['记忆清单','memory','rose'],memory_apply:['应用偏好','memory','rose'],memory_clear:['清空记忆','memory','rose'],
-  memory_forget:['删除记忆','memory','rose'],other:['其他请求','layers','gray']
+  memory_forget:['删除记忆','memory','rose'],busy:['请求繁忙','activity','orange'],other:['其他请求','layers','gray']
 }
 const routeLabel = r=>(routes[r]||routes.other)[0]
 const category = route=>route==='web'?0:route==='local'?1:['home','overview','sensor','relative','followup'].includes(route)?2:route.startsWith('schedule')?3:4
 const grouping=['联网搜索','本地规则','智能家居','定时任务','其他请求']
 const paths={direct:'直接搜索',cache:'缓存命中',normal:'模型检索',timeout:'联网超时'}
-const statusName = row=>row.route==='schedule_blocked'?'已拦截':row.path==='timeout'?'超时':row.status==='ok'?'正常':row.status==='Invalid'?'已拒绝':'异常'
-function table(headers,rows,caption){
-  return `<div class="scroll" role="region" aria-label="${caption}，可左右滑动" tabindex="0"><table aria-label="${caption}"><thead><tr>${headers.map(t=>`<th>${t}</th>`).join('')}</tr></thead><tbody>${rows.join('')}</tbody></table></div>`
+const outcomes={
+  ok:['已完成','ok'],verified:['已核实','ok'],sent:['已发送','idle'],unconfirmed:['未确认','bad'],
+  failed:['失败','bad'],partial:['部分完成','warned'],unavailable:['不可用','bad'],timeout:['超时','bad'],
+  empty:['无结果','idle'],blocked:['已拦截','idle'],pending:['待确认','warned'],busy:['繁忙','warned'],
+  queued:['已登记','ok'],cancelled:['已取消','idle'],unknown:['未知','idle'],disabled:['已关闭','idle']
+}
+const stages={
+  search:['联网搜索','检查联网服务和搜索设置。'],fetch:['读取网页','检查目标网页是否可用，或换一个来源。'],
+  model:['模型请求','检查模型配置和网络连接。'],read:['读取设备','在 Home Assistant 中检查设备状态和可见范围。'],
+  write:['发送指令','先核对实际设备状态，再决定是否重新操作。'],
+  readback:['回读状态','先检查设备是否已执行，避免重复发送指令。'],
+  scope:['权限校验','检查设备归属、可见范围和允许的操作。'],
+  storage:['本机存储','检查可用磁盘空间和数据目录权限。'],
+  scheduler:['定时调度','先查看待执行任务和执行记录。'],admission:['接收请求','当前请求较多，请稍后再试。']
+}
+function requestResult(row){
+  if(row.outcome&&row.outcome!=='ok')return outcomes[row.outcome]||outcomes.unknown
+  if(row.route==='schedule_blocked')return outcomes.blocked
+  if(row.path==='timeout'||['TimeoutError','ReadTimeout','ConnectTimeout'].includes(row.status))return outcomes.timeout
+  if(row.status==='Invalid')return outcomes.blocked
+  if(row.status!=='ok')return outcomes.failed
+  return row.outcome?outcomes.ok:['已响应','idle']
+}
+function webPath(row){
+  if(row.path==='normal'&&row.search_calls===0&&row.fetch_calls===0)return '未调用联网工具'
+  return paths[row.path]||''
+}
+function requestDetails(row){
+  const [name,sym,tone]=routes[row.route]||routes.other
+  const stage=stages[row.stage],path=webPath(row)
+  const hint=({
+    empty:({
+      schedule_list:'没有符合本次查询条件的待执行任务。',
+      schedule_cancel:'没有找到匹配的待执行任务，本次没有取消任何任务。'
+    })[row.route]||'未查到匹配的内容，请换个说法。',
+    disabled:'请核对系统设置中对应的功能开关。'
+  })[row.outcome]||stage?.[1]||({
+    sent:'指令已发送，未核实设备状态。',unconfirmed:'请先检查设备状态，避免重复操作。',
+    queued:'任务已登记，到点后请在「定时执行」查看结果。',pending:'等待语音确认，尚未执行。',
+    busy:'请求繁忙，请稍后再试。'
+  })[row.outcome]||(!row.outcome?'旧日志仅记录请求处理状态，无法核实实际执行结果。':'')
+  const item=(title,value,count)=>`<div><dt>${title}</dt>
+    <dd>${count!=null?`<small>${ms(count)} 次</small>`:''}${value}</dd></div>`
+  const duration=(title,value,count)=>item(title,ms(value)+' ms',count)
+  dialog.innerHTML=`${head('请求详情',smallBtn('close','close','关闭'),'dialog-title')}
+    <div class="requestTitle">${tile(sym,tone)}<div><strong>${name}</strong><small>${timeLabel(row)}</small></div>
+    ${chip(...requestResult(row))}</div>
+    <dl class="requestMetrics">
+      ${stage?item('问题环节',stage[0]):''}
+      ${path?item('联网方式',path):''}
+      ${duration('模型',row.llm,row.model_calls)}
+      ${duration('智能家居',row.ha)}
+      ${duration('联网合计',row.web)}
+      ${row.search_calls!=null?duration('搜索',row.search_ms,row.search_calls)+duration('网页抓取',row.fetch_ms,row.fetch_calls):''}
+      ${duration('Router 总耗时',row.ms)}
+    </dl>
+    ${hint?info(hint):''}
+    <p class="metricNote">耗时仅覆盖 Router，语音识别单独计时。</p>`
+  $('#close',dialog).onclick=()=>dialog.close()
+  dialog.oncancel=null
+  dialog.showModal()
+}
+function table(headers,rows,caption,style=''){
+  return `<div class="scroll" role="region" aria-label="${caption}，可左右滑动" tabindex="0"><table class="${style}" aria-label="${caption}"><thead><tr>${headers.map(t=>`<th>${t}</th>`).join('')}</tr></thead><tbody>${rows.join('')}</tbody></table></div>`
 }
 function requestTable(data,details=false){
   if(!data.length)return empty('暂无匹配的请求','换个筛选条件，或等下一次语音请求。','logs')
-  return table(['请求类型','时间',...(details?['模型','家居','联网']:[]),'处理耗时','处理状态'],data.map(row=>{
-    const [name,sym,tone]=routes[row.route]||routes.other,status=statusName(row)
-    return `<tr><td><div class="inline">${tile(sym,tone)}${name}${paths[row.path]?`<small>${paths[row.path]}</small>`:''}</div></td>
+  return table(['请求类型','时间',...(details?['模型','家居','联网']:[]),'处理耗时','处理结果'],data.map(row=>{
+    const [name,sym,tone]=routes[row.route]||routes.other,path=webPath(row)
+    return `<tr><td><button type="button" class="inline" aria-haspopup="dialog" aria-label="查看${name}请求详情 ${timeLabel(row)}">
+    ${tile(sym,tone)}${name}${path?`<small>${path}</small>`:''}</button></td>
     <td>${timeLabel(row)}</td>${details?['llm','ha','web'].map(k=>`<td>${ms(row[k])} ms</td>`).join(''):''}
-    <td>${ms(row.ms)} ms</td><td>${chip(status,status==='正常'?'ok':status==='异常'?'bad':'idle')}</td></tr>`
-  }),'路由请求')
+    <td>${ms(row.ms)} ms</td><td>${chip(...requestResult(row))}${icon('right',15)}</td></tr>`
+  }),'路由请求','requests')
+}
+function bindRequests(rows){
+  $$('.requests tbody tr',view).forEach((tr,i)=>tr.onclick=()=>requestDetails(rows[i]))
 }
 
 const colors=['#605cf3','#44c8b3','#60a4fa','#ffb967','#b799ee']
@@ -422,6 +571,7 @@ function overview(d){
     <section class="card chart">${head('路由分布',options('range',[[24,'近 24 小时'],[168,'近 7 天']],hours))}${donut(rows)}</section>
   </div>
   <section class="card listcard">${head('最近请求',link('logs','全部日志'))}${requestTable(all.slice(0,5))}</section>`
+  bindRequests(all)
   $('#samples').onchange=e=>{samples=+e.target.value;lineChart(all)}
   $$('#view a[href="#logs"]').forEach(a=>a.onclick=()=>{logType='router'})
   $('#range').onchange=e=>{hours=+e.target.value;tools.innerHTML=refreshControl();$('#refresh').onclick=()=>load();overview(d)}
@@ -569,7 +719,7 @@ let logType='router'
 function logs(data){
   let filter='all',state='all',index=0
   const names={router:'Router 请求',asr:'ASR 识别',jobs:'定时执行'}
-  const outcome=row=>logType==='router'?statusName(row):logType==='asr'?(row.status==='200'?'正常':'异常'):
+  const outcome=row=>logType==='router'?requestResult(row)[0]:logType==='asr'?(row.status==='200'?'正常':'异常'):
     row.status==='verified'?'已核实':row.status==='missed'?'已错过':'异常'
   function render(){
     const rows=data[logType]
@@ -586,7 +736,8 @@ function logs(data){
       ${options('result',[['all','全部状态'],...results.map(k=>[k,k])],state)}</div></div>
       ${logType==='router'?requestTable(part,true):other()}
       <div class="pager"><small>共 ${matched.length} 条</small>${smallBtn('prev','left','上一页')}<span>${index+1} / ${Math.max(1,Math.ceil(matched.length/12))}</span>${smallBtn('next','right','下一页')}</div></section>
-      ${info('显示最近 7 天可用的计时与执行记录，每类最多 1,500 条。状态来自服务日志，Router 处理正常不代表设备动作已完成。')}`
+      ${info('显示最近 7 天可用的计时与执行记录，每类最多 1,500 条。点击 Router 请求查看阶段耗时和处理结果。')}`
+    if(logType==='router')bindRequests(part)
     $('#next').disabled=(index+1)*12>=matched.length
     $('#prev').disabled=index===0
     $('#next').onclick=()=>{index++;render()}

@@ -1,5 +1,6 @@
 """Single-speaker turn orchestration. No network transport or device IDs here."""
 import asyncio
+from contextlib import AsyncExitStack
 import json
 import re
 import sqlite3
@@ -8,6 +9,7 @@ import httpx
 
 from configuration import DIALOGUE, INTENTS, PERMISSIONS, Invalid, words
 from agent import followup, intents, planner, preferences, timing, schedule_actions, schedule_commands
+from agent.device_locks import DeviceLocks
 from agent.scheduler import describe, local_now
 from agent.schedule_time import parse_time
 from agent.memory import Pending, split_prompt
@@ -26,7 +28,12 @@ QUESTION = re.compile(r"""[?？“”「」"'‘’]|是否|是不是|有没有|
                       r"吗|么[呀啊呢]?[。！!，,\s]*$|几度|多少|什么状态|查一下|查询|看看|看一下|查查|查下|看下")
 
 
+class Busy(Exception):
+    """当前请求所需的唯一处理位置已占用。"""
+
+
 def reject_schedule():
+    timing.mark("blocked", "scheduler")
     timing.select("schedule_blocked")
     return completion(intents.SCHEDULE_UNSUPPORTED)
 
@@ -67,7 +74,8 @@ class Router:
         self.url = "http://127.0.0.1:9584" + cfg["path"]
         self.key = cfg.get("deepseek_key", "")
         self.lock = asyncio.Lock()
-        self.device_lock = asyncio.Lock()
+        self.web_lock = asyncio.Lock()
+        self.device_lock = DeviceLocks()
         self.pending = None
         self.scheduler = None
         self.preferences = None
@@ -80,9 +88,12 @@ class Router:
         return await room_overview(self.url, self.transport, kind, cat)
 
     @timing.measure("ha")
-    async def run_plan(self, plan):
+    async def execute_plan(self, plan):
         async with httpx.AsyncClient(trust_env=False, transport=self.transport) as client:
-            return completion(await control.run(MCP(self.url, client), plan))
+            return await control.execute(MCP(self.url, client), plan)
+
+    async def run_plan(self, plan):
+        return completion((await self.execute_plan(plan)).text)
 
     async def run_scheduled(self, plan):
         async with httpx.AsyncClient(trust_env=False, transport=self.transport) as client:
@@ -94,6 +105,7 @@ class Router:
 
     async def handle_schedule(self, current, cat, command, speaker):
         if not self.preview and not self.scheduler:
+            timing.mark("unavailable", "scheduler")
             return completion("定时服务暂时不可用，没有执行任何操作。")
         now = local_now() if self.preview else self.scheduler.clock()
         if command:
@@ -104,15 +116,18 @@ class Router:
             store = self.scheduler.store
             selected = schedule_commands.select(selector, store.tasks(), now, cat)
             if not selected:
+                timing.mark("empty")
                 return completion("没有找到匹配的定时任务。" if selector else "目前没有定时任务。")
             if kind == "list":
                 summary = "。".join(task.description for task in selected[:5])
                 tail = "，这里只读前五项，可以按设备查询" if len(selected) > 5 else ""
                 return completion(f"共{len(selected)}个定时任务{tail}。{summary}。")
             if len(selected) > 1 and selector != "全部":
+                timing.mark("blocked", "scheduler")
                 numbers = "、".join(str(task.id) for task in selected[:5])
                 return completion(f"匹配到多个任务，编号有{numbers}。请指定任务编号，本次没有取消。")
             store.cancel(selected)
+            timing.mark("cancelled")
             if selector == "全部":
                 return completion(f"已取消全部{len(selected)}个定时任务。")
             return completion("已取消" + selected[0].description + "。")
@@ -130,15 +145,18 @@ class Router:
             return completion("定时任务预览 → " + when.label + "，" + describe(plan) + suffix)
         if self.needs_confirmation(plan, local=True):
             self.pending = Pending.propose(plan, speaker, when)
+            timing.mark("pending")
             return completion(self.pending.prompt)
         return self.enqueue(when, plan)
 
     def enqueue(self, when, plan):
         if not self.scheduler:
+            timing.mark("unavailable", "scheduler")
             return completion("定时服务暂时不可用，没有执行任何操作。")
         for step in plan:
             control.resolve(step)
         task, created = self.scheduler.store.add(when, plan, self.scheduler.clock())
+        timing.mark("queued")
         return completion(("已设置" if created else "已有相同任务，未重复设置。") + task.description + "。")
 
     @timing.measure("llm")
@@ -146,49 +164,62 @@ class Router:
         return await planner.narrate(self.key, self.transport, current, raw)
 
     async def sensor_speech(self, plan, current):
-        response = await self.run_plan(plan)
-        raw = response["choices"][0]["message"]["content"]
+        result = await self.execute_plan(plan)
+        if not self.key or result.outcome not in ("ok", "partial") or result.stage == "scope":
+            return completion(result.text)
         try:
-            text = await self.summarize(raw, current)
-        except (httpx.HTTPError, KeyError, ValueError, TypeError, IndexError):
+            text = await self.summarize(result.text, current)
+        except (httpx.HTTPError, TimeoutError, KeyError, ValueError, TypeError, IndexError):
             text = None
-        return completion(plain(text) if text else raw)
+        if not text:
+            timing.mark("partial", result.stage or "model")
+        return completion(plain(text) if text else result.text)
 
     @timing.measure("llm")
     async def llm(self, messages, tools):
         return await planner.infer(self.key, self.cloud or self.transport, messages, tools)
 
-    @timing.measure("web")
     async def call_web(self, call):
         fun = call.get("function") or {}
         name = fun.get("name")
+
+        def error(message, outcome="failed"):
+            timing.mark(outcome, "fetch" if name == "web_fetch" else "search")
+            return {"error": message}
+
         try:
             args = json.loads(fun.get("arguments") or "{}")
         except (ValueError, TypeError):
-            return {"error": "工具参数不是有效 JSON"}
+            return error("工具参数不是有效 JSON")
         if not isinstance(args, dict):
-            return {"error": "工具参数格式错误"}
+            return error("工具参数格式错误")
         try:
             if name == "web_search":
                 query = args.get("query")
                 if not isinstance(query, str) or not query.strip():
-                    return {"error": "搜索词不能为空"}
-                return await web.search(self.key, self.cloud or self.transport, query.strip())
+                    return error("搜索词不能为空")
+                data = await web.search(self.key, self.cloud or self.transport, query.strip())
+                if not data["results"]:
+                    timing.mark("empty", "search")
+                return data
             if name == "web_fetch":
                 url = args.get("url")
                 if not isinstance(url, str) or not url.strip().startswith(("http://", "https://")):
-                    return {"error": "链接必须以 http:// 或 https:// 开头"}
-                return await web.fetch(self.key, self.cloud or self.transport, url.strip())
+                    return error("链接必须以 http:// 或 https:// 开头")
+                data = await web.fetch(self.key, self.cloud or self.transport, url.strip())
+                if not data["content"].strip():
+                    timing.mark("empty", "fetch")
+                return data
         except (httpx.TimeoutException, TimeoutError):
             print("WEB_TOOL_ERROR", name, "timeout", flush=True)
-            return {"error": "联网查询超时，请稍后再试。"}
+            return error("联网查询超时，请稍后再试。", "timeout")
         except httpx.HTTPStatusError as exc:
             print("WEB_TOOL_ERROR", name, exc.response.status_code, flush=True)
-            return {"error": "联网服务暂时不可用"}
+            return error("联网服务暂时不可用", "unavailable")
         except (httpx.HTTPError, ValueError, TypeError, KeyError) as exc:
             print("WEB_TOOL_ERROR", name, type(exc).__name__, flush=True)
-            return {"error": "联网服务暂时不可用"}
-        return {"error": "未知的联网工具"}
+            return error("联网服务暂时不可用", "unavailable")
+        return error("未知的联网工具")
 
     async def quick_search(self, current, public):
         query, question = public
@@ -219,6 +250,7 @@ class Router:
             raise Invalid("本轮只允许总结联网结果，未执行操作。")
         answer = plain(reply.get("content"))
         if not isinstance(answer, str) or not answer:
+            timing.mark("failed", "model")
             return {"content": "没收到有效的联网回答，请稍后再试。"}
         if ttl:
             self.answer_cache.put(key, answer)
@@ -234,8 +266,10 @@ class Router:
                 return await self.web_loop(context, tools, reply or {})
         except (httpx.TimeoutException, TimeoutError):
             timing.web_path("timeout")
+            timing.mark_timeout()
             return {"content": "联网查询超时，请稍后再试。"}
         except httpx.HTTPError as exc:
+            timing.mark("unavailable", "model")
             print("WEB_MODEL_ERROR", type(exc).__name__, flush=True)
             return {"content": "联网服务暂时不可用，请稍后再试。"}
 
@@ -246,6 +280,7 @@ class Router:
         for step in range(4):
             calls = (reply or {}).get("tool_calls") or []
             if not calls:
+                timing.finish_web_tools(results.values())
                 return reply
             names = [(c.get("function") or {}).get("name") for c in calls]
             if not any(name in allowed for name in names):
@@ -298,6 +333,7 @@ class Router:
     async def handle_memory(self, current, speaker):
         timing.select("memory")
         if not DIALOGUE["local_memory"]:
+            timing.mark("disabled")
             return completion("本机记忆已关闭。")
         command = preferences.parse(current)
         timing.select("memory_" + command.kind)
@@ -306,6 +342,7 @@ class Router:
                      "clear": "清空", "apply": "应用"}[command.kind]
             return completion("本机记忆预览 → " + label + preferences.LABELS.get(command.slot, ""))
         if self.preferences is None:
+            timing.mark("unavailable", "storage")
             return completion(preferences.UNAVAILABLE)
         cat = {}
         if command.slot in preferences.SLOTS and command.kind in ("save", "apply"):
@@ -314,6 +351,7 @@ class Router:
             result = self.preferences.handle(command, cat)
         except (sqlite3.Error, OSError) as exc:
             print("MEMORY_ERROR", type(exc).__name__, flush=True)
+            timing.mark("unavailable", "storage")
             return completion(preferences.UNAVAILABLE)
         if isinstance(result, str):
             return completion(result)
@@ -331,8 +369,10 @@ class Router:
         if intents.has_schedule(current):
             return reject_schedule()
         if NEGATIVE.search(current) or QUESTION.search(current):
+            timing.mark("blocked")
             return completion("这次没有执行操作。请直接说明要改哪个设备。")
-        async with self.device_lock:
+        owners = [cat[plan.key].owner] if relative else [step.entry.owner for step in plan]
+        async with self.device_lock.hold(owners):
             if relative:
                 read, = followup.plan(cat, plan.key, "status")
                 if self.preview:
@@ -342,14 +382,24 @@ class Router:
                     row = await self.current_setting(read)
                 except (Failure, httpx.HTTPError, TimeoutError, ValueError, AttributeError,
                         TypeError, IndexError, KeyError, StopAsyncIteration):
+                    timing.mark("unavailable", "read")
                     raise Invalid(followup.BAD_STATE) from None
                 plan = plan.resolve(cat, row)
             if self.needs_confirmation(plan, local):
                 self.pending = Pending.propose(plan, speaker)
+                timing.mark("pending")
                 return completion(self.pending.prompt)
             return await self.run_plan(plan)
 
     async def turn(self, body):
+        # 同时最多一个普通请求和一个纯联网请求。不等待排队，避免过期语音迟到执行。
+        if self.lock.locked():
+            raise Busy
+        async with AsyncExitStack() as admission:
+            await admission.enter_async_context(self.lock)
+            return await self._turn(body, admission)
+
+    async def _turn(self, body, admission):
         pending, self.pending = self.pending, None
         messages = body.get("messages")
         if not messages or not isinstance(messages, list):
@@ -367,18 +417,22 @@ class Router:
         if STOP.fullmatch(literal):
             return finish(speaker)
         if s in DIALOGUE["cancel"]:
+            timing.mark("cancelled")
             return completion(DIALOGUE["cancelled"])
         if literal == DIALOGUE["confirm"]:
             if not pending or QUESTION.search(current) or not pending.valid(messages):
+                timing.mark("empty")
                 return completion("没有待确认的操作，或者已经超时。")
             if pending.when is not None:
                 try:
                     return self.enqueue(pending.when, pending.plan)
                 except (sqlite3.Error, OSError):
+                    timing.mark("failed", "storage")
                     return completion("没能确认定时任务的结果，请先查询任务列表。")
-            async with self.device_lock:
+            async with self.device_lock.hold(step.entry.owner for step in pending.plan):
                 return await self.run_plan(pending.plan)
         if OUTSIDE.search(current) or OUTSIDE.search(s):
+            timing.mark("blocked", "scope")
             return completion("语音助手只管理家里的设备。")
         if preferences.requested(current) or preferences.requested(s):
             return await self.handle_memory(current, speaker)
@@ -397,8 +451,10 @@ class Router:
                     return await self.handle_schedule(current, cat, command, speaker)
             except Invalid as exc:
                 timing.select("schedule_blocked")
+                timing.mark("blocked", "scheduler")
                 return completion(str(exc))
             except (sqlite3.Error, OSError, httpx.HTTPError, ValueError, TypeError, KeyError) as exc:
+                timing.mark("failed", "scheduler")
                 print("SCHEDULE_ERROR", type(exc).__name__, flush=True)
                 return completion("没能确认定时任务的结果，请先查询任务列表。")
         if cat:
@@ -423,6 +479,10 @@ class Router:
                     return await self.sensor_speech(plan, current)
                 return await self.dispatch(plan, current, speaker=speaker)
         if not self.key:
+            if cat or online:
+                timing.mark("disabled", "model")
+            else:
+                timing.mark("unavailable", "scope")
             return completion("未命中本地规则，目前还没有启用大模型。" if cat or online else discovery.SCOPE_ERROR)
         context, tools, choices = planner.prepare(cat, native, history, current)
         allowed = {item["function"]["name"] for item in tools}
@@ -434,13 +494,24 @@ class Router:
             route = "native" if allowed else "chat"
         timing.select(route, len(tools), len(choices))
         if route == "web":
-            reply = await self.web_reply(current, context, tools)
+            if self.web_lock.locked():
+                self.pending = pending
+                raise Busy
+            # 路由与确认处理均已结束。仅联网工具可在释放普通请求锁后运行。
+            if not allowed <= planner.WEB_FUNCTIONS:
+                raise Invalid("联网请求中不能使用其他工具。")
+            async with self.web_lock:
+                await admission.aclose()
+                reply = await self.web_reply(current, context, tools)
         else:
             reply = await self.llm(context, tools)
         if not reply:
+            timing.mark("failed", "model")
             raise Invalid("暂时没有收到模型回复，请再试一次。")
         calls = reply.get("tool_calls") or []
         if not calls:
+            if not reply.get("content"):
+                timing.mark("empty", "model")
             return completion(plain(reply.get("content") or "请再说一次。"))
         if len(calls) != 1:
             raise Invalid("一次只接受一个计划，请分开说。")
@@ -449,6 +520,7 @@ class Router:
         if name not in allowed:
             raise Invalid("本次请求没有开放这个工具，未执行操作。")
         if name in planner.NATIVE:
+            timing.mark("sent")
             return completion(None, calls)
         if not cat:
             raise Invalid(discovery.SCOPE_ERROR)

@@ -1,6 +1,8 @@
 """逐项复核实体，写入只发一次，状态回读有界重试。"""
 import asyncio
+from dataclasses import dataclass
 import httpx
+from agent import timing
 from configuration import Invalid, MODES
 from tools import discovery as area
 from tools.mcp import Failure
@@ -85,22 +87,46 @@ async def readback(mcp, action):
     raise Failure
 
 
-async def run(mcp, plan, *, strict=False):
+@dataclass(frozen=True)
+class PlanResult:
+    text: str
+    outcome: str = "ok"
+    stage: str = ""
+
+
+async def execute(mcp, plan, *, strict=False):
     results = []
+    reads_failed = 0
+    sent_only = False
+    outcome, problem = "ok", ""
     for action in plan:
+        stage = "scope"
         try:
             fresh = resolve(action)
             if action.op == "status":
+                stage = "read"
                 results.append(report(action, await state(mcp, fresh)))
                 continue
+            stage = "write"
             await mcp.write(action)
             if action.op in ("press", "prev", "next"):
+                sent_only = True
                 results.append("已发送指令，" + action.label())
             else:
+                stage = "readback"
                 results.append(await readback(mcp, action))
+        except asyncio.CancelledError:
+            # 外层超时或客户端中止时，写命令可能已到达 HA。不得自动重发。
+            if stage in ("write", "readback"):
+                timing.mark("unconfirmed", stage)
+            raise
         except Invalid as exc:
             if strict:
                 raise
+            if stage == "readback":
+                outcome, problem = "unconfirmed", "readback"
+            else:
+                outcome, problem = ("partial" if len(results) > reads_failed else "blocked"), "scope"
             results.append(str(exc).rstrip("。"))
             break
         except (Failure, httpx.HTTPError, ValueError, KeyError, AttributeError, IndexError, TypeError,
@@ -108,8 +134,22 @@ async def run(mcp, plan, *, strict=False):
             if strict:
                 raise
             if action.op == "status":
+                reads_failed += 1
                 results.append(action.entry.title + "暂时查不到")
             else:
+                outcome, problem = "unconfirmed", stage
                 results.append(action.entry.title + "的结果未确认，已停止后续操作")
                 break
-    return "。".join(results) + "。"
+    else:
+        if reads_failed:
+            outcome, problem = ("partial" if reads_failed < len(results) else "unavailable"), "read"
+        elif sent_only:
+            outcome = "sent"
+        elif any(action.op != "status" for action in plan):
+            outcome = "verified"
+    timing.mark(outcome, problem)
+    return PlanResult("。".join(results) + "。", outcome, problem)
+
+
+async def run(mcp, plan, *, strict=False):
+    return (await execute(mcp, plan, strict=strict)).text

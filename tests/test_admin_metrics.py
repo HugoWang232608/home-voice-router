@@ -37,7 +37,9 @@ class MetricsTests(unittest.TestCase):
         (self.logs / "asr.log").write_text(line(ASR, 3))
         result = metrics.metrics(self.logs)
         self.assertEqual(result["router"][0], dict(ts=NOW - 10, ms=705, route="web", path="direct",
-                                                 llm=460, web=240, ha=0, status="ok"))
+                                                 llm=460, web=240, ha=0, status="ok", tools=2,
+                                                 entities=0, model_calls=1, search_calls=1,
+                                                 fetch_calls=0, search_ms=240, fetch_ms=0))
         self.assertEqual([r["ts"] for r in result["router"]], [NOW-10, NOW-20, NOW-86400])
         self.assertEqual(result["router"][1]["status"], "Invalid")
         self.assertEqual(result["router"][2]["path"], "")
