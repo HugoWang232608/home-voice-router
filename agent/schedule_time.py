@@ -66,9 +66,10 @@ def delay(match, now):
     scale = {"小时": 3600, "钟头": 3600, "钟": 3600, "分钟": 60, "分": 60, "秒钟": 1, "秒": 1, "刻钟": 900}[unit]
     if unit == "钟" and "个" not in match["amount"]:
         raise Invalid(INVALID_TIME)
-    if amount <= 0 or (unit == "刻钟" and amount not in (1, 2, 3)) or not (scale * amount).is_integer():
+    seconds = scale * amount
+    if seconds <= 0 or seconds != int(seconds) or (unit == "刻钟" and amount not in (1, 2, 3)):
         raise Invalid(INVALID_TIME)
-    return When(datetime.fromtimestamp(math.ceil(now.timestamp() + scale * amount), now.tzinfo))
+    return When(datetime.fromtimestamp(math.ceil(now.timestamp() + seconds), now.tzinfo))
 
 
 def hour24(raw, period):

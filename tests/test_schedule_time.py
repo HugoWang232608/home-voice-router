@@ -46,6 +46,14 @@ class ScheduleTimeTests(unittest.TestCase):
         self.assertEqual(when.at.year, last.year + 1)
         self.assertEqual(when.label, "1月1日00:00:21")
 
+    def test_delays_require_whole_seconds(self):
+        for phrase in ("30秒后关灯", "半分钟后关灯"):
+            when, action = parse_time(phrase, self.now)
+            self.assertEqual(when.at, self.now + timedelta(seconds=30))
+            self.assertEqual(action, "关灯")
+        with self.assertRaises(Invalid):
+            parse_time("半秒后关灯", self.now)
+
     def test_recurring_time(self):
         for phrase, days, date, label in [
             ("每天早上八点", tuple(range(7)), 27, "每天08:00"),
