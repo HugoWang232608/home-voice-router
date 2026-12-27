@@ -13,6 +13,19 @@ ASR 和 TTS，并把识别出的话按 OpenAI Chat Completions 协议发给本�
 路由器判断该走本地规则还是大模型，再经 Home Assistant（HA-MCP）查询或控制
 设备，最后把要播报的内容返回给音箱。
 
+## 控制台预览
+
+电脑端的运行概览可以查看 Router 和语音识别服务是否在线，也能按请求类型和响应耗时排查问题。以下截图均使用演示数据。
+
+![电脑端运行概览，展示服务状态、接入设备、待执行任务、请求耗时曲线和路由分布](docs/screenshots/overview.jpg)
+
+[完成手机配对](docs/admin.md#让手机访问)后，可以在同一局域网内管理定时任务和偏好。
+还可以在「指令调试」中试一遍「打开空调」和「再降一度」，看看路由器如何理解第二句话。预览不会操作设备。点击下图可查看大图。
+
+| 定时任务 | 长期记忆 | 指令调试 |
+| :---: | :---: | :---: |
+| [![手机端新建定时任务](docs/screenshots/mobile-tasks.jpg)](docs/screenshots/mobile-tasks.jpg) | [![手机端查看和编辑本机偏好](docs/screenshots/mobile-memory.jpg)](docs/screenshots/mobile-memory.jpg) | [![手机端预览连续对话的路由结果](docs/screenshots/mobile-preview.jpg)](docs/screenshots/mobile-preview.jpg) |
+
 ## 搭配使用的项目
 
 | 角色 | 项目 | 说明 |
