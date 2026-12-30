@@ -27,9 +27,10 @@ the repository instead of opening a public issue with exploit details.
 - Phone access is disabled by default. Configure a private IPv4 address with its
   prefix and enable it from the local console. Verify the self-signed certificate
   fingerprint on that console before entering a one-time pairing code.
-- Paired clients can change preferences, create actual scheduled actions and
-  update settings. If you configure a service controller, they may also restart
-  the Router. Each browser is authorized for up to 90 days from pairing, including
+- Paired clients can change preferences, schedule actions, read and delete
+  conversation history, and authorize audio uploads. A configured service
+  controller can also let them restart Router and ASR.
+  Each browser is authorized for up to 90 days from pairing, including
   across restarts. Pair only trusted devices. Revoke a lost device from the local
   console. Disabling phone access revokes all sessions.
 - Keep `~/.local/share/home-voice-router/` private. It may contain structured
@@ -40,3 +41,19 @@ the repository instead of opening a public issue with exploit details.
 - Voice confirmation is enabled by default except for explicitly allowed local
   actions. Review `immediate` and `confirm_writes` before deployment. A scheduled
   action runs without another prompt at its due time after device validation.
+
+## Recordings and conversation history
+
+- The [optional ASR service](asr/README.md) uses local recognition by default.
+  A cloud primary receives every recording. An online fallback receives audio
+  on local failure, including when the local model cannot load. Enabling slow
+  fallback also sends a copy to DeepSeek after 1.5 seconds. The console asks
+  for consent for each online comparison. Obtain consent from everyone who
+  uses the speaker before enabling uploads.
+- Even with local recognition, the optional chat model can receive transcripts,
+  context and device readings. Use a separate ASR token with mode `600`.
+  Keep `asr/config.yaml`, `asr.token`, recordings and databases out of Git.
+- [Conversation history](docs/admin.md#对话记录) starts disabled. When enabled,
+  paired clients can see up to 200 entries from the last seven days. Redaction
+  covers only common patterns. Clear old entries separately after pausing.
+  Playback reports describe the client process and cannot confirm audible sound.

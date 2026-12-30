@@ -22,12 +22,32 @@ class Timing:
     web_path: str = "normal"
     search_ms: int = 0
     fetch_ms: int = 0
+    # Both dictionaries accumulate perf_counter seconds. Export milliseconds only once.
     elapsed: dict = field(default_factory=lambda: dict(llm=0.0, ha=0.0, web=0.0))
+    # Device writes and verification are nested within HA. Keep the log format stable.
+    device: dict = field(default_factory=dict)
     outcome: str = "ok"
     stage: str = ""
 
+    def durations(self):
+        return {name + "_ms": round(seconds * 1000)
+                for name, seconds in (self.elapsed | self.device).items() if seconds > 0}
+
 
 active = ContextVar("request_timing", default=None)
+
+
+@contextmanager
+def device_step(key):
+    stats = active.get()
+    if stats is None:
+        yield
+        return
+    start = time.perf_counter()
+    try:
+        yield
+    finally:
+        stats.device[key] = stats.device.get(key, 0.0) + (time.perf_counter() - start)
 
 
 def mark(outcome, stage=""):
@@ -76,7 +96,8 @@ def trace():
     finally:
         active.reset(token)
         total = round((time.perf_counter() - start) * 1000)
-        stages = " ".join(f"{name}_ms={round(value * 1000)}" for name, value in stats.elapsed.items())
+        durations = stats.durations()
+        stages = " ".join(f"{name}_ms={durations.get(name + '_ms', 0)}" for name in stats.elapsed)
         calls = f"model_calls={stats.model}"
         if stats.route == "web":
             calls = (f"path={stats.web_path} {calls} search_calls={stats.search} "

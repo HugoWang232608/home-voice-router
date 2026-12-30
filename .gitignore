@@ -29,3 +29,6 @@ backups/
 *.bak
 *.log.*
 phone-qr.png
+asr/config.yaml
+asr.token
+*.wav

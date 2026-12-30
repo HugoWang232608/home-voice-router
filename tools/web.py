@@ -52,10 +52,10 @@ class AnswerCache:
             self.items.popitem(last=False)
         return self.items[key][1] if key in self.items else None
 
-    def put(self, key, text):
+    def put(self, key, text, stories=()):
         if text and len(text) <= 750 and not UNCERTAIN.search(text):
             self.items.pop(key, None)
-            self.items[key] = (time.monotonic(), text)
+            self.items[key] = (time.monotonic(), (text, stories))
             if len(self.items) > 48:
                 self.items.popitem(last=False)
 

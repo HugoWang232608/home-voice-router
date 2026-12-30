@@ -1,5 +1,6 @@
 // All icons use the same stroke and coordinate system.
 const paths = {
+ history:'M20 10c0 3.6-3.6 6.5-8 6.5a10 10 0 0 1-3-.5L4 18l1.2-4A5.7 5.7 0 0 1 4 10c0-3.6 3.6-6.5 8-6.5S20 6.4 20 10ZM9 8.5h6m-6 3h3m9.5 2a7 7 0 0 1-2 3.5l1 3.5-4.5-1.7a10 10 0 0 1-5 0',
  phone:'M7.5 2h9a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2h-9a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2ZM10 5h4m-3 14h2',
  logout:'M10 4H5q-2 0-2 2v12q0 2 2 2h5m-1-8h12m-5-5 5 5-5 5',
  overview:'M4 3h6v7H3V4q0-1 1-1ZM15 3h5q1 0 1 1v6h-7V4q0-1 1-1ZM3 14h7v7H4q-1 0-1-1ZM14 14h7v6q0 1-1 1h-6Z',

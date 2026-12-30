@@ -1,15 +1,17 @@
 import {icon} from './icons.js'
+import {mountHistory} from './history.js'
+import {mountASR, engineName, seconds} from './asr.js'
 
 const $ = (s,el=document)=>el.querySelector(s)
 const $$ = (s,el=document)=>[...el.querySelectorAll(s)]
 const html = v => String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
-const menu = {overview:'运行概览',devices:'设备清单',tasks:'定时任务',memory:'长期记忆',preview:'指令调试',logs:'运行日志',settings:'系统设置'}
+const menu = {overview:'运行概览',devices:'设备清单',tasks:'定时任务',memory:'长期记忆',preview:'指令调试',asr:'语音识别',history:'对话记录',logs:'运行日志',settings:'系统设置'}
 const session = $('meta[name=session]').content
 const mode = $('meta[name=access]').content
 const mobilePanel = $('#mobilePanel')
 const view = $('#view'), tools = $('#tools'), dialog = $('#dialog')
 let page, loaded, seq=0, timer, notice, busy=false, dirty=false
-let hours=24, samples=20
+let hours=24, samples=20, disposePage
 const fmt = (ts, date=false)=> new Date(ts*1000).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hourCycle:'h23',month:date?'2-digit':undefined,day:date?'2-digit':undefined,hour:'2-digit',minute:'2-digit',second:'2-digit'}).replaceAll('/','-')
 const timeLabel = row=>fmt(row.ts,true)
 const ms = n => n==null?'—':n.toLocaleString('en-US')
@@ -29,10 +31,15 @@ function toast(text){
   box.hidden=false
   notice=setTimeout(()=>box.hidden=true,3600)
 }
-async function api(url, params){
+async function api(url, params, audioMode){
   const headers={'X-XiaoAI-Session':session}
-  const init={headers,cache:'no-store',signal:AbortSignal.timeout(['settings','restart'].includes(url)?170000:15000)}
-  if(params!==undefined) {
+  const init={headers,cache:'no-store',signal:AbortSignal.timeout(['settings','restart','asr'].includes(url)?190000:url==='asr/test'?65000:15000)}
+  if(url==='asr/test'){
+    headers['Content-Type']='audio/wav'
+    headers['X-XiaoAI-Audio']=audioMode
+    init.method='POST'
+    init.body=params
+  } else if(params!==undefined) {
     headers['Content-Type']='application/json'
     init.method='POST'
     init.body=JSON.stringify(params)
@@ -283,7 +290,7 @@ function connectPhone(){
           <code>${html(fingerprint)}</code></details>
         <div id="phoneCode" hidden></div>
         ${btn('generate','生成配对码','phone')}
-        ${info('配对后可管理任务、记忆和系统设置。授权有效期为 90 天，重启后台后仍有效。')}`:
+        ${info('配对后可查看对话记录，管理任务、记忆、识别引擎和系统设置。授权有效期为 90 天，重启后台后仍有效。')}`:
         `<p class="detail">${enabled?'局域网服务尚未就绪，请检查主机网络、地址和 HTTPS 端口，稍后刷新。':'手机访问已关闭。本机控制台仍可正常使用。'}</p>`}
       <section id="pairedSection" hidden>
         <h3>已配对设备 <small>每个浏览器独立授权</small></h3>
@@ -329,6 +336,13 @@ function route(){
   window.scrollTo(0,0)
   load()
 }
+function asr(data){
+  disposePage=mountASR(data,{view,api,html,chip,btn,tile,head,table,ms,showDialog,confirmAction,
+    setDirty:v=>{dirty=v},showLogs:()=>{logType='asr';location.hash='logs'}})
+}
+function showHistory(data){
+  disposePage=mountHistory(data,{view,api,html,chip,btn,empty,fmt,ms,confirmAction,dialog,toast,routeLabel,requestResult})
+}
 function refreshControl(){
   return `<span id="sync">${loaded?.ts?'更新于 '+fmt(loaded.ts):''}</span>${smallBtn('refresh','refresh','刷新数据')}`
 }
@@ -344,6 +358,7 @@ async function load(silent=false){
   const n=++seq
   clearTimeout(timer)
   if(!silent){
+    disposePage?.();disposePage=null
     loaded=null
     tools.innerHTML=''
     view.innerHTML='<div class="loading">正在读取数据…</div>'
@@ -367,7 +382,7 @@ async function load(silent=false){
       if(dirty&&!window.confirm('刷新会放弃尚未保存的设置，继续吗？'))return
       dirty=false;load()
     }
-    ;({overview,devices,tasks,memory,preview,logs,settings})[page](data)
+    ;({overview,devices,tasks,memory,preview,asr,history:showHistory,logs,settings})[page](data)
   }catch(err){if(n===seq){loaded=null; failure(err.message)}}
   finally{
     if(n===seq){
@@ -377,6 +392,7 @@ async function load(silent=false){
   }
 }
 const routes = {
+  local_time:['本地报时与日期','bolt','aqua'],
   web:['联网搜索','globe','violet'], local:['本地规则','bolt','aqua'],home:['智能家居','home','blue'],
   chat:['日常对话','chat','rose'],overview:['设备总览','devices','blue'],sensor:['传感器查询','activity','blue'],
   relative:['相对调节','layers','blue'],followup:['连续对话','chat','blue'],native:['原生工具','mic','orange'],
@@ -387,7 +403,7 @@ const routes = {
   memory_forget:['删除记忆','memory','rose'],busy:['请求繁忙','activity','orange'],other:['其他请求','layers','gray']
 }
 const routeLabel = r=>(routes[r]||routes.other)[0]
-const category = route=>route==='web'?0:route==='local'?1:['home','overview','sensor','relative','followup'].includes(route)?2:route.startsWith('schedule')?3:4
+const category = route=>route==='web'?0:['local','local_time'].includes(route)?1:['home','overview','sensor','relative','followup'].includes(route)?2:route.startsWith('schedule')?3:4
 const grouping=['联网搜索','本地规则','智能家居','定时任务','其他请求']
 const paths={direct:'直接搜索',cache:'缓存命中',normal:'模型检索',timeout:'联网超时'}
 const outcomes={
@@ -727,9 +743,14 @@ function logs(data){
     const results=[...new Set(rows.map(outcome))]
     const matched=rows.filter(r=>(filter==='all'||r.route===filter)&&(state==='all'||state===outcome(r)))
     const part=matched.slice(index*12,index*12+12)
-    const other=()=>part.length?table([logType==='asr'?'HTTP 状态':'任务编号','时间',logType==='asr'?'处理耗时':'执行状态'],
-      part.map(r=>`<tr><td>${logType==='asr'?html(r.status):'#'+r.id}</td><td>${timeLabel(r)}</td>
-      <td>${logType==='asr'?ms(r.ms)+' ms':chip(outcome(r),r.status==='verified'?'ok':'bad')}</td></tr>`),names[logType]):empty('没有匹配的记录','','logs')
+    function other(){
+      if(!part.length)return empty('没有匹配的记录','','logs')
+      if(logType==='asr')return table(['识别引擎','时间','处理耗时','音频时长','HTTP 状态'],
+        part.map(r=>`<tr><td>${engineName(r.provider)}${r.slow==='failed'?' · 在线失败':r.slow?' · 慢请求':r.fallback?' · 备用':''}</td><td>${timeLabel(r)}</td>
+          <td>${ms(r.ms)} ms</td><td>${seconds(r.audio_ms)}</td><td>${html(r.status)}</td></tr>`),names.asr)
+      return table(['任务编号','时间','执行状态'],part.map(r=>`<tr><td>#${r.id}</td><td>${timeLabel(r)}</td>
+        <td>${chip(outcome(r),r.status==='verified'?'ok':'bad')}</td></tr>`),names.jobs)
+    }
     view.innerHTML=`<section class="card listcard">
       <div class="filters"><div class="tabs">${Object.entries(names).map(([k,v])=>`<button data-log="${k}" aria-pressed="${k===logType}">${v}</button>`).join('')}</div>
       <div class="inline">${logType==='router'?options('kind',[['all','全部类型'],...types.map(k=>[k,routeLabel(k)])],filter):''}
@@ -794,7 +815,7 @@ function settings(data){
 }
 window.addEventListener('beforeunload',event=>{if(dirty){event.preventDefault();event.returnValue=true}})
 window.addEventListener('hashchange',()=>{
-  if(dirty&&!window.confirm('离开将放弃尚未保存的设置，继续吗？')){history.replaceState(null,'','#settings');return}
+  if(dirty&&!window.confirm('离开将放弃尚未保存的设置，继续吗？')){history.replaceState(null,'','#'+page);return}
   route()
 })
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)load(true)})

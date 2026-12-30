@@ -17,7 +17,8 @@ class Voice(Fixtures, unittest.IsolatedAsyncioTestCase):
         return r.json()['choices'][0]['message']
 
     async def test_stop(self):
-        for s in ["不用了。", "没事了。", "再见", "先这样吧", "不用了，谢谢。", "小爱同学，结束对话。", "算了"]:
+        for s in ["不用了。", "没事了。", "没事啦。", "好的，没事啦。", "再见", "先这样吧",
+                  "不用了，谢谢。", "小爱同学，结束对话。", "算了"]:
             user = {"role": "user", "content": "最近对话历史：\n用户：关灯\n助手：关好了\n当前用户：" + s}
             m = await self.req([user])
             tool = m['tool_calls'][0]
@@ -72,7 +73,8 @@ class Voice(Fixtures, unittest.IsolatedAsyncioTestCase):
 
     async def test_no_false_stop(self):
         self.proposal = None
-        for s in ["最近对话历史：\n用户：不用了\n助手：好的。\n当前用户：你好", "不用了是什么意思？", "怎么说再见"]:
+        for s in ["最近对话历史：\n用户：不用了\n助手：好的。\n当前用户：你好", "不用了是什么意思？", "怎么说再见",
+                  "没事啦是什么意思？", "没事啦，讲个笑话", "最近对话历史：\n用户：没事啦。\n助手：好的。\n当前用户：你好"]:
             self.assertEqual((await self.req(s))['content'], '你好。')
         self.assertFalse(self.calls)
 

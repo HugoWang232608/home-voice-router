@@ -1,0 +1,11 @@
+# 首次使用时复制为 config.yaml。密钥放在环境变量或私有配置中。
+asr:
+  provider: local          # local 本地 / deepseek 在线 / cloud 百炼
+  fallback: false          # 开启本地故障回退后，失败时会上传录音
+  fallback_provider: deepseek
+  slow_fallback: false     # 本地识别等待 1.5 秒后也上传到 DeepSeek
+  local:
+    model: mlx-community/Qwen3-ASR-0.6B-8bit
+  cloud:
+    model: qwen-audio-3.0-asr-flash
+    workspace_id: ""       # 仅在启用百炼时填写北京地域的业务空间 ID

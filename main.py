@@ -6,25 +6,88 @@ import os
 import secrets
 import sqlite3
 import re
+import time
 import httpx
 import uvicorn
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from agent.router import Busy, Router
 from agent import preferences
 from agent.scheduler import DATABASE, Store, Scheduler, read_tasks
-from agent.timing import mark, select, trace
+from agent.timing import active, mark, select, trace
+from agent.memory import split_prompt
 from agent.protocol import completion
 from configuration import DIALOGUE, Invalid
 from settings import load_settings
+from voice_history import History, fingerprint, valid_report
 
 
-def make_app(cfg, transport=None, *, schedule_path=None, memory_path=None):
+async def remember(history, operation, *args, **kwargs):
+    """存储故障不改变语音请求的返回值，不打印对话或数据库错误详情。"""
+    try:
+        return await asyncio.wait_for(
+            asyncio.to_thread(getattr(history, operation), *args, **kwargs), 0.15)
+    except Exception as exc:
+        print("HISTORY_ERROR", operation, type(exc).__name__, flush=True)
+
+
+async def prune_history(history):
+    while True:
+        await remember(history, "prune")
+        await asyncio.sleep(3600)
+
+
+def current_turn(body):
+    # 原生工具的回传必须对应此前的调用。绝不记录打包的历史、工具输入或返回值。
+    try:
+        messages = body["messages"]
+        if not isinstance(messages, list) or not messages:
+            return "", ""
+        call = ""
+        if messages[-1].get("role") == "tool":
+            call = messages[-1].get("tool_call_id")
+            if (not isinstance(call, str) or not call or len(messages) < 3
+                    or messages[-2].get("role") != "assistant"
+                    or messages[-2]["tool_calls"][0]["id"] != call):
+                return "", ""
+            messages = messages[:-2]
+        return split_prompt(messages[-1:])[0], call
+    except (KeyError, IndexError, TypeError, AttributeError, ValueError):
+        return "", ""
+
+
+async def finish_turn(history, turn, peer, current, reply, stats, elapsed):
+    if turn is None:
+        return
+    try:
+        route, outcome = stats.route, stats.outcome
+        answer, state, link = "", "failed", None
+        if isinstance(reply, dict):
+            message = reply["choices"][0]["message"]
+            calls = message.get("tool_calls")
+            if calls:
+                call = calls[0]
+                state = "ended" if call["function"]["name"] == "end_conversation" else "native"
+                if call.get("id"):
+                    link = fingerprint(peer, current, call["id"])
+            else:
+                answer = message.get("content") or ""
+                state = "failed" if outcome in ("failed", "timeout", "cancelled") and not answer else "done"
+        elif outcome == "busy":
+            state = "busy"
+        await remember(history, "finish", turn, answer, route, outcome, elapsed, state,
+                       next_link=link, durations=stats.durations())
+    except Exception as exc:
+        print("HISTORY_ERROR finish", type(exc).__name__, flush=True)
+
+
+def make_app(cfg, transport=None, *, schedule_path=None, memory_path=None, history=None):
     router = Router(cfg, transport)
 
     @asynccontextmanager
     async def lifespan(app):
         worker = None
+        cleanup = asyncio.create_task(prune_history(history)) if history is not None else None
         router.cloud = httpx.AsyncClient(trust_env=False, transport=transport,
                                          limits=httpx.Limits(max_connections=4, max_keepalive_connections=2,
                                                              keepalive_expiry=25))
@@ -42,6 +105,10 @@ def make_app(cfg, transport=None, *, schedule_path=None, memory_path=None):
         try:
             yield
         finally:
+            if cleanup is not None:
+                cleanup.cancel()
+                with suppress(asyncio.CancelledError):
+                    await cleanup
             if router.preferences is not None:
                 router.preferences.close()
                 router.preferences = None
@@ -57,32 +124,69 @@ def make_app(cfg, transport=None, *, schedule_path=None, memory_path=None):
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     app.state.router = router
 
-    @app.post("/v1/chat/completions")
-
-    async def chat(request: Request):
+    def reject(request: Request, limit):
         headers = request.headers
         if "origin" in headers or not secrets.compare_digest(
              headers.get('authorization', '').encode(), ("Bearer " + cfg["token"]).encode()):
             return JSONResponse({"error": "Unauthorized"}, status_code=401)
         n = headers.get('content-length', '')
-        if not re.fullmatch(r"\d{1,6}", n) or int(n) > 256*1024 or "transfer-encoding" in headers:
+        if not re.fullmatch(r"[0-9]{1,6}", n) or not 0 < int(n) <= limit or "transfer-encoding" in headers:
             return JSONResponse({"error": "Body size"}, status_code=413)
+
+    @app.post("/v1/playback")
+    async def playback(request: Request):
+        # Input-only, fixed schema. Never dispatch a chat or a device operation from here.
+        error = reject(request, 1024)
+        if error is not None:
+            return error
+        if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
+            return Response(status_code=415)
+        try:
+            event = await request.json()
+        except (ValueError, RecursionError):
+            return Response(status_code=400)
+        if not valid_report(event):
+            return Response(status_code=400)
+        if history is not None and request.client:
+            await remember(history, "playback", request.client.host, event)
+        # The speaker cannot enumerate saved turns, infer recording settings or read history.
+        return Response(status_code=204)
+
+    @app.post("/v1/chat/completions")
+    async def chat(request: Request):
+        error = reject(request, 256*1024)
+        if error is not None:
+            return error
+        arrived, start = time.time(), time.perf_counter()
+        turn = reply = stats = None
+        peer = request.client.host if request.client else ""
         try:
             body = await request.json()
             if body.get("stream"):
                 return JSONResponse({"error": "Use stream=false"}, status_code=400)
+            if history is not None:
+                current, call = current_turn(body)
+                if current:
+                    turn = await remember(history, "begin", peer, current, call=call, started=arrived,
+                                          turn_id=request.headers.get("x-xiaoai-turn"))
             with trace():
+                stats = active.get()
                 try:
-                    return await asyncio.wait_for(router.turn(body), 24)
+                    reply = await asyncio.wait_for(router.turn(body), 24)
                 except Busy:
                     select("busy")
                     mark("busy", "admission")
-                    return JSONResponse({"error": "Busy"}, status_code=429)
+                    reply = JSONResponse({"error": "Busy"}, status_code=429)
         except Invalid as e:
-            return completion(str(e))
+            reply = completion(str(e))
         except (httpx.HTTPError, KeyError, ValueError, IndexError, AttributeError, TypeError, TimeoutError) as e:
             print("请求异常", type(e).__name__, getattr(getattr(e, 'response', None), 'status_code', ''), flush=True)
-            return completion("本次请求未能确认结果。")
+            reply = completion("本次请求未能确认结果。")
+        finally:
+            if turn is not None and stats is not None:
+                await finish_turn(history, turn, peer, current, reply, stats,
+                                  round((time.perf_counter() - start)*1000))
+        return reply
     return app
 
 
@@ -147,7 +251,7 @@ def main():
                                    ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"])):
         raise SystemExit("请指定本机内网 IPv4 或 127.0.0.1")
     print("Home Voice Router | 本地规则开启 | DeepSeek " + ("已配置" if cfg["deepseek_key"] else "关闭"), flush=True)
-    uvicorn.run(make_app(cfg, schedule_path=DATABASE, memory_path=preferences.DATABASE),
+    uvicorn.run(make_app(cfg, schedule_path=DATABASE, memory_path=preferences.DATABASE, history=History()),
                 host=host, port=8770, access_log=False, proxy_headers=False)
 
 if __name__ == "__main__":

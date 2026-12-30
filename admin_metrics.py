@@ -19,7 +19,7 @@ if not os.path.isabs(CTL):
 TAIL_BYTES = 1024 * 1024
 MAX_ROWS = 1500
 ROUTES = {
-    "local", "home", "chat", "web", "sensor", "overview", "native", "native_result",
+    "local", "local_time", "home", "chat", "web", "sensor", "overview", "native", "native_result",
     "schedule_list", "schedule_cancel", "schedule_create", "schedule_blocked",
     "relative", "followup", "memory", "memory_save", "memory_get", "memory_list",
     "memory_apply", "memory_clear", "memory_forget", "busy",
@@ -41,7 +41,11 @@ ROUTER = re.compile(
     r"llm_ms=(?P<llm>[0-9]{1,9}) ha_ms=(?P<ha>[0-9]{1,9}) web_ms=(?P<web>[0-9]{1,9}) "
     r"total_ms=(?P<ms>[0-9]{1,9}) status=(?P<status>[A-Za-z]{1,40})"
     r"(?: outcome=(?P<outcome>[A-Za-z_]{1,32})(?: stage=(?P<stage>[A-Za-z_]{1,32}))?)?")
-ASR = re.compile(STAMP + r"ASR_TIMING status=(?P<status>[1-5][0-9]{2}) total_ms=(?P<ms>[0-9]{1,9})")
+ASR = re.compile(
+    STAMP + r"ASR_TIMING status=(?P<status>[1-5][0-9]{2}) total_ms=(?P<ms>[0-9]{1,9})"
+    r"(?: provider=(?P<provider>local|cloud|deepseek|none)"
+    r"(?: audio_ms=(?P<audio_ms>[1-9][0-9]{0,4}) fallback=(?P<fallback>[01])"
+    r"(?: slow=(?P<slow>1|failed))?)?)?")
 JOB = re.compile(STAMP + r"SCHEDULE_RUN id=(?P<id>[1-9][0-9]{0,14}) status=(?P<status>[A-Za-z]{1,40})")
 
 
@@ -86,7 +90,15 @@ def metrics(log_dir=LOGS):
                     continue
                 status = m["status"]
                 if m.re is ASR:
-                    rows["asr"].append(dict(ts=ts, ms=int(m["ms"]), status=status))
+                    row = dict(ts=ts, ms=int(m["ms"]), status=status)
+                    # 旧日志可能只有总耗时或引擎名，不能据此推算音频时长或费用。
+                    if status == "200" and m["provider"] not in (None, "none"):
+                        row["provider"] = m["provider"]
+                        if m["audio_ms"] is not None and int(m["audio_ms"]) <= 25000:
+                            row.update(audio_ms=int(m["audio_ms"]), fallback=m["fallback"] == "1")
+                            if m["slow"] and m["provider"] in ("local", "deepseek"):
+                                row["slow"] = m["slow"]
+                    rows["asr"].append(row)
                     continue
                 if m.re is JOB:
                     if status not in {"verified", "missed"} | (STATUSES - {"ok"}):

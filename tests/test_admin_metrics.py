@@ -47,6 +47,21 @@ class MetricsTests(unittest.TestCase):
         self.assertEqual(result["jobs"], [dict(ts=NOW, id=15, status="missed"),
                                           dict(ts=NOW-30, id=12, status="verified")])
 
+    def test_clock_is_local_and_engine_events_do_not_inflate_usage(self):
+        (self.logs / "router.log").write_text(line(
+            "ROUTER_TIMING route=local_time tools=0 entities=0 model_calls=0 llm_ms=0 "
+            "ha_ms=0 web_ms=0 total_ms=0 status=ok outcome=ok"))
+        (self.logs / "asr.log").write_text(
+            line("ASR_DETAIL idle_s=10 receive_ms=2 recognize_ms=1600 trigger=slow result=local "
+                 "req=1234 audio_ms=1200 first=0 warm_age_s=15 warming=0")
+            + line("ASR_TIMING status=200 total_ms=1603 provider=local audio_ms=1200 fallback=0 slow=1")
+            + line("ASR_ENGINE req=1234 engine=deepseek status=ok queue_ms=1 run_ms=325 end_ms=1826"))
+        result = metrics.metrics(self.logs)
+        self.assertEqual(result["router"][0]["route"], "local_time")
+        self.assertEqual(result["router"][0]["model_calls"], 0)
+        self.assertEqual(result["asr"], [dict(ts=NOW, ms=1603, provider="local", status="200",
+                                              audio_ms=1200, fallback=False, slow="1")])
+
     def test_bounded_recent_only(self):
         (self.logs / "router.log").write_text(line(ROUTER, -1) + line(ROUTER, 7 * 86400 + 1)
                                               + line(ROUTER, 7 * 86400))

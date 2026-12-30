@@ -108,13 +108,15 @@ async def execute(mcp, plan, *, strict=False):
                 results.append(report(action, await state(mcp, fresh)))
                 continue
             stage = "write"
-            await mcp.write(action)
+            with timing.device_step("write"):
+                await mcp.write(action)
             if action.op in ("press", "prev", "next"):
                 sent_only = True
                 results.append("已发送指令，" + action.label())
             else:
                 stage = "readback"
-                results.append(await readback(mcp, action))
+                with timing.device_step("verify"):
+                    results.append(await readback(mcp, action))
         except asyncio.CancelledError:
             # 外层超时或客户端中止时，写命令可能已到达 HA。不得自动重发。
             if stage in ("write", "readback"):

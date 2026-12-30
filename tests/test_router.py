@@ -257,7 +257,8 @@ class FlowTests(Fixtures, unittest.IsolatedAsyncioTestCase):
 
     async def test_time_and_temperature_are_distinct(self):
         self.assertIn("08:00，打开空调", await explain("在早上八点打开空调"))
-        self.assertIn("get_current_time", await explain("现在几点了"))
+        self.assertIn("本地报时预览", await explain("现在几点了"))
+        self.assertIn("get_current_time", await explain("纽约现在几点了"))
         self.assertIn("get_weather", await explain("明早八点天气怎么样"))
         self.assertIn("web_search", await explain("早上八点的科技新闻"))
         self.assertIn("相对调节预览", await explain("把灯调亮一点"))

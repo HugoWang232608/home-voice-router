@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import sqlite3
 import subprocess
 import time
 
@@ -12,6 +13,8 @@ import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 
+import admin_asr
+import admin_audio
 import admin_metrics
 import admin_mobile as lan
 import admin_settings
@@ -20,12 +23,13 @@ from agent.preview import explain
 from configuration import DIALOGUE, Invalid, PERMISSIONS
 from policy.validator import LABELS, operations
 from tools import discovery
+from voice_history import History
 
 HOST = "127.0.0.1"
 PORT = 8771
 STATIC = Path(__file__).parent / "web_admin"
 PUBLIC = {"pair.js", "style.css", "logo.svg"}
-FILES = PUBLIC | {"app.js", "icons.js", "speaker.svg", "down.svg"}
+FILES = PUBLIC | {"app.js", "asr.js", "history.js", "recorder.js", "icons.js", "speaker.svg", "down.svg"}
 SECURITY = {
     "Cache-Control": "no-store",
     "X-Frame-Options": "DENY",
@@ -85,7 +89,7 @@ def check_memory():
         raise Invalid("本机记忆已关闭，请检查系统设置。")
 
 
-def make_app(data=None, *, mobile=None):
+def make_app(data=None, *, mobile=None, history=None):
     @asynccontextmanager
     async def lifespan(app):
         if mobile is None:
@@ -103,15 +107,25 @@ def make_app(data=None, *, mobile=None):
     app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None, redirect_slashes=False,
                   lifespan=lifespan)
     data = data or AdminData()
+    if history is None:
+        history = History()
     tokens = {}
     lock = asyncio.Lock()
-    post_fields = {"preview": {"text", "previous"}, "tasks/preview": {"text"},
+    testing = asyncio.Lock()
+    post_fields = {"asr": {"provider", "fallback", "fallback_provider", "revision", "consent"},
+                   "preview": {"text", "previous"}, "tasks/preview": {"text"},
                    "tasks/create": {"text", "revision"}, "tasks/cancel": {"id", "due"},
                    "memory/save": {"slot", "value", "revision"}, "memory/forget": {"slot", "revision"},
+                   "history/clear": set(), "history/remove": {"id"}, "history/toggle": {"enabled"},
                    "settings": {"values", "revision"}, "restart": {"target"},
                    "mobile/code": set(), "mobile/revoke": set(), "mobile/toggle": {"enabled"},
                    "mobile/rename": {"id", "name"}, "mobile/remove": {"id"}, "logout": set()}
-    readers = {"overview": lambda: dashboard(data), "devices": devices, "tasks": data.tasks,
+
+    def asr_data():
+        return {**admin_asr.snapshot(), "ts": int(time.time()), "records": admin_metrics.metrics()["asr"]}
+
+    readers = {"asr": asr_data, "history": history.snapshot,
+               "overview": lambda: dashboard(data), "devices": devices, "tasks": data.tasks,
                "memory": data.memory, "logs": admin_metrics.metrics, "settings": admin_settings.snapshot}
 
     @app.middleware("http")
@@ -155,10 +169,15 @@ def make_app(data=None, *, mobile=None):
             if request.headers.get("sec-fetch-site", "same-origin") != "same-origin":
                 return problem("仅限同源访问。", 403)
             if request.method == "POST":
-                if origin != expected or request.headers.get("content-type", "").split(";")[0] != "application/json":
+                audio = path == "/api/asr/test"
+                mime = "audio/wav" if audio else "application/json"
+                if (origin != expected or len(request.headers.getlist("content-type")) != 1
+                        or request.headers["content-type"].split(";")[0] != mime):
                     return problem("请求来源或类型不符。", 403)
                 size = request.headers.get("content-length", "")
-                if not re.fullmatch(r"\d{1,5}", size) or int(size) > 4096 or "transfer-encoding" in request.headers:
+                limit = admin_audio.MAX_BYTES if audio else 4096
+                if (len(request.headers.getlist("content-length")) != 1 or not re.fullmatch(r"[0-9]{1,6}", size)
+                        or int(size) > limit or "transfer-encoding" in request.headers):
                     return problem("请求过长。", 413)
         try:
             response = await call_next(request)
@@ -221,20 +240,56 @@ def make_app(data=None, *, mobile=None):
         # Router 重启等慢操作可能让读写排队，取得管理锁后再核实本次授权。
         return request.state.mobile and mobile.login(request.cookies.get(lan.COOKIE)) != request.state.login
 
+    async def history_access(method, *args, write=False):
+        # 记录内容只从专用读取接口返回。存储异常也可能包含原文或路径。
+        try:
+            result = await asyncio.to_thread(method, *args)
+        except (ValueError, OSError, sqlite3.Error):
+            return problem("暂时无法访问对话记录，请稍后再试。", 503)
+        return {"ok": True} if write else result
+
     @app.get("/api/{name}")
     async def read(name: str, request: Request):
         if name == "mobile" and mobile:
             return mobile.status()
         if name not in readers:
             return problem("接口不存在。", 404)
-        if name in ("settings", "memory"):
+        if name in ("settings", "memory", "asr", "history"):
             async with lock:
                 if revoked(request):
                     return problem("手机授权已失效，请重新配对。", 401)
+                if name == "history":
+                    result = await history_access(readers[name])
+                    if revoked(request):
+                        return problem("手机授权已失效，请重新配对。", 401)
+                    return result
                 if name == "memory":
                     await asyncio.to_thread(check_memory)
                 return await asyncio.to_thread(readers[name])
         return await asyncio.to_thread(readers[name])
+
+    @app.post("/api/asr/test")
+    async def test_asr(request: Request):
+        modes = request.headers.getlist("x-xiaoai-audio")
+        if modes not in (["local"], ["deepseek-once"]):
+            return problem("请选择本机测试或确认本次在线对比。")
+        if testing.locked():
+            return problem("另一段录音正在测试，请稍后再试。", 429)
+        async with testing:
+            raw = bytearray()
+            async with asyncio.timeout(12):
+                async for chunk in request.stream():
+                    if len(raw) + len(chunk) > admin_audio.MAX_BYTES:
+                        return problem("录音过长。", 413)
+                    raw.extend(chunk)
+            if len(raw) != int(request.headers["content-length"]):
+                return problem("音频不完整，请重新录音。")
+            if revoked(request):
+                return problem("手机授权已失效，请重新配对。", 401)
+            result = await asyncio.to_thread(admin_audio.recognize, bytes(raw), modes == ["deepseek-once"])
+            if revoked(request):
+                return problem("手机授权已失效，请重新配对。", 401)
+            return result
 
     @app.post("/api/{action:path}")
     async def submit(action: str, request: Request):
@@ -244,7 +299,10 @@ def make_app(data=None, *, mobile=None):
             body = await request.json()
         except (ValueError, RecursionError):
             return problem("请求格式错误。")
-        if type(body) is not dict or body.keys() != post_fields[action]:
+        fields = post_fields[action]
+        if action == "asr" and type(body) is dict and "slow_fallback" in body:
+            fields = fields | {"slow_fallback"}
+        if type(body) is not dict or body.keys() != fields:
             return problem("请求字段不匹配。")
         if action.startswith("mobile/"):
             if not mobile or request.state.mobile:
@@ -277,6 +335,16 @@ def make_app(data=None, *, mobile=None):
                 return problem("手机授权已失效，请重新配对。", 401)
             if action.startswith("memory/"):
                 await asyncio.to_thread(check_memory)
+            if action == "history/clear":
+                return await history_access(history.clear, write=True)
+            if action == "history/remove":
+                if type(body["id"]) is not int or not 0 < body["id"] < 2**63:
+                    return problem("对话记录编号无效。")
+                return await history_access(history.remove, body["id"], write=True)
+            if action == "history/toggle":
+                if type(body["enabled"]) is not bool:
+                    return problem("请选择是否记录对话。")
+                return await history_access(history.toggle, body["enabled"], write=True)
             if action == "tasks/preview":
                 return await data.preview_task(body["text"])
             if action == "tasks/create":
@@ -287,6 +355,8 @@ def make_app(data=None, *, mobile=None):
                 await asyncio.to_thread(data.save, **body)
             elif action == "memory/forget":
                 await asyncio.to_thread(data.forget, **body)
+            elif action == "asr":
+                return await asyncio.to_thread(admin_asr.apply, **body)
             elif action == "settings":
                 return await asyncio.to_thread(admin_settings.apply, **body)
             elif action == "restart":
