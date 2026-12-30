@@ -7,7 +7,7 @@ from configuration import DEVICES, Invalid
 from policy.validator import operations
 from tools import discovery as area
 from tools.mcp import Failure, MCP
-from tools.query import state as read_state
+from tools.query import batch, state as read_state
 
 
 def room_targets(cat):
@@ -73,6 +73,14 @@ async def room_overview(url, transport, kind, cat):
     async def read():
         async with httpx.AsyncClient(trust_env=False, transport=transport) as client:
             mcp = MCP(url, client)
+            pairs = [pair for _, _, pair in targets if pair]
+            if len(pairs) >= 3:
+                rows = await batch(mcp, pairs)
+                if rows is not None:
+                    for k, e in pairs:
+                        if k in rows:
+                            results[k] = room_state(e, rows[k]["state"])
+                    return
             for group, name, pair in targets:
                 if pair is None:
                     continue

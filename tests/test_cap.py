@@ -27,14 +27,14 @@ class TestInfo(Fixtures, unittest.IsolatedAsyncioTestCase):
         self.voice.key = ""
         ans = await self.say("你能看见路由器的哪些状态？")
         x = await self.say("最近对话历史：\n用户：你能看见路由器的哪些状态？\n助手：" + ans + "\n当前用户：那现在呢？")
-        self.assertEqual(len(self.calls), 3)
-        self.assertEqual({e.eid for e in self.cat.values() if e.parent == "路由器"}, {c["entity_id"] for c in self.calls})
-        self.assertTrue(all(set(c) == {"entity_id"} for c in self.calls))
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual({e.eid for e in self.cat.values() if e.parent == "路由器"}, set(self.calls[0]["entity_id"]))
+        self.assertEqual(set(self.calls[0]), {"entity_id", "fields"})
         self.assertNotIn("Mbps", x)
 
     async def test_metrics(self):
         self.voice.key = ""
-        for q, n in [("现在路由器的上传速度是多少？", 1), ("路由器现在的网速怎么样", 2), ("路由器当前状态", 3), ("路由器连了多少台设备", 1)]:
+        for q, n in [("现在路由器的上传速度是多少？", 1), ("路由器现在的网速怎么样", 2), ("路由器当前状态", 1), ("路由器连了多少台设备", 1)]:
             self.calls = []
             await self.say(q)
             self.assertEqual(len(self.calls), n)

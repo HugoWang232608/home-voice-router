@@ -6,7 +6,7 @@ from agent import timing
 from configuration import Invalid, MODES
 from tools import discovery as area
 from tools.mcp import Failure
-from tools.query import report, state
+from tools.query import batch, report, state, weather
 
 STATE_RESULTS = {
     "off": ("off", "已关闭"), "play": ("playing", "正在播放"),
@@ -92,9 +92,17 @@ class PlanResult:
     text: str
     outcome: str = "ok"
     stage: str = ""
+    spoken: str | None = None
 
 
 async def execute(mcp, plan, *, strict=False):
+    rows = None
+    if not strict and len(plan) >= 3 and all(q.op == "status" for q in plan):
+        try:
+            rows = await batch(mcp, [(q.device, q.entry) for q in plan])
+        except Invalid as exc:
+            timing.mark("blocked", "scope")
+            return PlanResult(str(exc), "blocked", "scope")
     results = []
     reads_failed = 0
     sent_only = False
@@ -102,11 +110,12 @@ async def execute(mcp, plan, *, strict=False):
     for action in plan:
         stage = "scope"
         try:
-            fresh = resolve(action)
             if action.op == "status":
                 stage = "read"
-                results.append(report(action, await state(mcp, fresh)))
+                row = rows[action.device] if rows is not None else await state(mcp, resolve(action))
+                results.append(report(action, row))
                 continue
+            resolve(action)
             stage = "write"
             with timing.device_step("write"):
                 await mcp.write(action)
@@ -150,7 +159,8 @@ async def execute(mcp, plan, *, strict=False):
         elif any(action.op != "status" for action in plan):
             outcome = "verified"
     timing.mark(outcome, problem)
-    return PlanResult("。".join(results) + "。", outcome, problem)
+    spoken = weather(plan, rows) if rows and outcome == "ok" else None
+    return PlanResult("。".join(results) + "。", outcome, problem, spoken)
 
 
 async def run(mcp, plan, *, strict=False):

@@ -35,7 +35,13 @@ class RoomTests(Fixtures, unittest.IsolatedAsyncioTestCase):
             p = x["params"]
             args = p["arguments"]
             self.calls.append(args)
-            self.assertIn(args["entity_id"], [e.eid for e in self.cat.values()])
+            ids = args["entity_id"]
+            if isinstance(ids, list):
+                self.assertEqual(p["name"], "ha_get_state")
+                self.assertTrue(set(ids) <= {e.eid for e in self.cat.values()})
+                rows = {eid: {"entity_id": eid, "state": "21.5"} for eid in ids}
+                return httpx.Response(200, json={"id": x["id"], "result": {"structuredContent": {"states": rows}}})
+            self.assertIn(ids, [e.eid for e in self.cat.values()])
             if p["name"] == "ha_get_state":
                 state = "45" if "humid" in args["entity_id"] else "21.5"
                 state, attributes = self.states.get(args["entity_id"], (state, {"current_temperature": 23}))

@@ -19,7 +19,7 @@ if not os.path.isabs(CTL):
 TAIL_BYTES = 1024 * 1024
 MAX_ROWS = 1500
 ROUTES = {
-    "local", "local_time", "home", "chat", "web", "sensor", "overview", "native", "native_result",
+    "local", "local_time", "music", "home", "chat", "web", "sensor", "overview", "native", "native_result",
     "schedule_list", "schedule_cancel", "schedule_create", "schedule_blocked",
     "relative", "followup", "memory", "memory_save", "memory_get", "memory_list",
     "memory_apply", "memory_clear", "memory_forget", "busy",

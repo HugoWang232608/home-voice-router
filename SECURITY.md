@@ -9,6 +9,10 @@ the public internet.
 - Put a firewall or reverse proxy with TLS and rate limiting in front of it if
   remote access is required. Do not port-forward the Router directly.
 - Keep `~/.config/home-voice-router/settings.json` at mode `600`.
+- The optional Songloft integration reads playlist metadata from the configured
+  local database. Treat its personal token as an administrator credential.
+  Keep `~/.config/home-voice-router/songloft.json` at mode `600`. Revoke the
+  dedicated token in Songloft when retiring the integration.
 - Never commit HA storage, entity registries, `.env` files, API keys, tokens,
   personal paths, or logs.
 - Review `config/permissions.yaml` before connecting a real Home Assistant

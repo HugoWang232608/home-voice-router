@@ -11,6 +11,7 @@ venv/
 .coverage
 config/*.local.yaml
 settings.json
+songloft.json
 # Private runtime state and deployment files
 *.sqlite*
 *.db

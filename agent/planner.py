@@ -1,7 +1,6 @@
 """构造工具清单并调用模型，模型响应只能提出计划。"""
 import json
 import re
-import httpx
 from agent import intents
 from configuration import SYSTEM, PLAN_PROMPT, SENSOR_PROMPT, DIALOGUE, DEVICES, PERMISSIONS, Invalid
 from policy.validator import operations, checked
@@ -206,9 +205,9 @@ async def narrate(key, transport, current, raw):
         "max_tokens": DIALOGUE["max_tokens"],
         "stream": False,
     }
-    async with httpx.AsyncClient(trust_env=False, transport=transport, timeout=10) as client:
+    async with web.connection(transport) as client:
         result = await client.post("https://api.deepseek.com/chat/completions", json=payload,
-                                   headers={"Authorization": "Bearer " + key})
+                                   headers={"Authorization": "Bearer " + key}, timeout=10)
         result.raise_for_status()
         content = result.json()["choices"][0]["message"].get("content") or ""
         return content.strip() or None

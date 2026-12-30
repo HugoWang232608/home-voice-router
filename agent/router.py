@@ -8,7 +8,7 @@ import uuid
 import httpx
 
 from configuration import DIALOGUE, INTENTS, PERMISSIONS, Invalid, words
-from agent import followup, intents, local_time, news, planner, preferences, timing, schedule_actions, schedule_commands
+from agent import forecast, followup, intents, local_time, music, news, planner, preferences, timing, schedule_actions, schedule_commands
 from agent.device_locks import DeviceLocks
 from agent.scheduler import describe, local_now
 from agent.schedule_time import parse_time
@@ -162,10 +162,12 @@ class Router:
 
     @timing.measure("llm")
     async def summarize(self, raw, current):
-        return await planner.narrate(self.key, self.transport, current, raw)
+        return await planner.narrate(self.key, self.cloud or self.transport, current, raw)
 
     async def sensor_speech(self, plan, current):
         result = await self.execute_plan(plan)
+        if result.spoken:
+            return completion(result.spoken)
         if not self.key or result.outcome not in ("ok", "partial") or result.stage == "scope":
             return completion(result.text)
         try:
@@ -500,6 +502,8 @@ class Router:
             if not pending or QUESTION.search(current) or not pending.valid(messages):
                 timing.mark("empty")
                 return completion("没有待确认的操作，或者已经超时。")
+            if isinstance(pending.plan[0], music.Playback):
+                return completion(await music.send(self, pending.plan[0]))
             if pending.when is not None:
                 try:
                     return self.enqueue(pending.when, pending.plan)
@@ -528,6 +532,9 @@ class Router:
                 cat = discovery.catalog()
             except Invalid:
                 pass
+            song = music.parse(current, s)
+            if song:
+                return completion(await music.handle(self, cat, song, speaker))
             try:
                 command = schedule_commands.classify(current)
                 scheduled = intents.has_schedule(current) or intents.has_schedule(s)
@@ -543,6 +550,20 @@ class Router:
                 print("SCHEDULE_ERROR", type(exc).__name__, flush=True)
                 return completion("没能确认定时任务的结果，请先查询任务列表。")
         if cat:
+            daily = forecast.request(s, history, cat)
+            if daily:
+                day, action = daily
+                if self.preview:
+                    return completion("本地逐日预报预览 → " + day + "，数据不可用时沿用原预报流程")
+                try:
+                    async with asyncio.timeout(1.2):
+                        answer = forecast.describe(day, await self.current_setting(action), local_now())
+                except (Failure, httpx.HTTPError, TimeoutError, KeyError, ValueError, AttributeError,
+                        TypeError, IndexError, OverflowError):
+                    answer = None
+                if answer:
+                    timing.select("sensor", entities=1)
+                    return completion(answer)
             adjustment = followup.parse(s, history, cat)
             if adjustment:
                 timing.select("relative" if isinstance(adjustment, followup.Relative) else "followup", entities=1)

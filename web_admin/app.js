@@ -392,6 +392,7 @@ async function load(silent=false){
   }
 }
 const routes = {
+  music:['音乐助手','mic','aqua'],
   local_time:['本地报时与日期','bolt','aqua'],
   web:['联网搜索','globe','violet'], local:['本地规则','bolt','aqua'],home:['智能家居','home','blue'],
   chat:['日常对话','chat','rose'],overview:['设备总览','devices','blue'],sensor:['传感器查询','activity','blue'],
@@ -403,7 +404,7 @@ const routes = {
   memory_forget:['删除记忆','memory','rose'],busy:['请求繁忙','activity','orange'],other:['其他请求','layers','gray']
 }
 const routeLabel = r=>(routes[r]||routes.other)[0]
-const category = route=>route==='web'?0:['local','local_time'].includes(route)?1:['home','overview','sensor','relative','followup'].includes(route)?2:route.startsWith('schedule')?3:4
+const category = route=>route==='web'?0:['local','local_time','music'].includes(route)?1:['home','overview','sensor','relative','followup'].includes(route)?2:route.startsWith('schedule')?3:4
 const grouping=['联网搜索','本地规则','智能家居','定时任务','其他请求']
 const paths={direct:'直接搜索',cache:'缓存命中',normal:'模型检索',timeout:'联网超时'}
 const outcomes={

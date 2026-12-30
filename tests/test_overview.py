@@ -28,17 +28,19 @@ class TestOverview(Fixtures, unittest.IsolatedAsyncioTestCase):
         else:
             self.assertEqual(x["params"]["name"], "ha_get_state")
             eid = x["params"]["arguments"]["entity_id"]
-            self.calls.append(eid)
-            e = self.rows[eid]
-            value = self.mockdata[e.parent]
-            if "C2口开关" in e.name:
-                value = "on"
-            if value == "error":
-                return httpx.Response(503)
-            if value == "wrong":
-                eid = "switch.other_room"
-                value = "on"
-            result = {"structuredContent": {"data": {"entity_id": eid, "state": value}}}
+            self.assertIsInstance(eid, list)
+            rows = {}
+            for key in eid:
+                self.calls.append(key)
+                e = self.rows[key]
+                value = self.mockdata[e.parent]
+                if "C2口开关" in e.name:
+                    value = "on"
+                if value == "error":
+                    continue
+                actual = "switch.other_room" if value == "wrong" else key
+                rows[key] = {"entity_id": actual, "state": "on" if value == "wrong" else value}
+            result = {"structuredContent": {"data": {"states": rows}}}
         return httpx.Response(200, json={"id": x["id"], "result": result})
 
     async def ask(self, s):
