@@ -96,6 +96,8 @@ class MobileHTTPTests(Fixtures, unittest.IsolatedAsyncioTestCase):
         self.enterContext(patch("admin_mobile.on_home_network", return_value=False))
         self.enterContext(patch("httpx.AsyncHTTPTransport.handle_async_request",
                                 side_effect=AssertionError("测试禁止真实网络")))
+        self.music = self.enterContext(patch.object(admin.admin_music, "status", return_value={"state": "paused"}))
+        self.search = self.enterContext(patch.object(admin.admin_music, "search", return_value={"items": []}))
         self.execute = self.enterContext(patch("tools.control.run", side_effect=AssertionError("禁止设备操作")))
         self.enterContext(patch.object(admin, "owner_connection", return_value=True))
         self.enterContext(patch.dict(DIALOGUE, {"local_memory": True}))
@@ -210,6 +212,66 @@ class MobileHTTPTests(Fixtures, unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await self.mac.get(url)).status_code, 404)
         await self.pair()
         self.denied(await self.phone.get(url))
+
+    async def test_music_requires_pairing_and_current_session(self):
+        body = {"playlist": "收藏", "query": "春风"}
+
+        async def denied():
+            for path in ("/assets/music.js", "/api/music"):
+                self.assertEqual((await self.phone.get(path)).status_code, 401)
+            self.assertEqual((await self.phone.post("/api/music/search", json=body)).status_code, 401)
+
+        await denied()
+        await self.pair()
+        self.assertEqual((await self.phone.get("/assets/music.js")).status_code, 200)
+        for bad in ({SESSION: ""}, {SESSION: self.mac.headers[SESSION]}):
+            self.denied(await self.phone.get("/api/music", headers=bad))
+            self.denied(await self.phone.post("/api/music/search", json=body, headers=bad))
+        self.denied(await self.phone.post("/api/music/search", json=body, headers={"Origin": MAC}))
+        self.assertEqual((await self.phone.get("/api/music")).json(), {"state": "paused"})
+        self.assertEqual((await self.phone.post("/api/music/search", json=body)).json(), {"items": []})
+        self.assertEqual((await self.phone.post("/api/music/player/next", json={})).status_code, 404)
+        self.assertEqual((await self.mac.post("/api/mobile/revoke", json={})).status_code, 200)
+        await denied()
+        self.music.assert_called_once_with()
+        self.search.assert_called_once_with("收藏", "春风", 1)
+        self.execute.assert_not_called()
+
+    async def test_music_action_requires_current_phone_pairing_and_csrf(self):
+        path = "/api/music/action"
+        command = {"action": "random", "playlist": "收藏", "revision": "12ab" * 8}
+        with patch.object(admin.admin_music, "action", return_value={"outcome": "sent"}) as send:
+            self.assertEqual((await self.phone.post(path, json=command)).status_code, 401)
+            await self.pair()
+            for headers, status in (({SESSION: ""}, 401), ({SESSION: self.mac.headers[SESSION]}, 401),
+                                    ({"Origin": MAC}, 403), ({"Sec-Fetch-Site": "cross-site"}, 403)):
+                response = await self.phone.post(path, json=command, headers=headers)
+                self.assertEqual(response.status_code, status)
+            invalid = await self.phone.post(path, json={**command, "account_id": "x"})
+            self.assertEqual(invalid.status_code, 400)
+            send.assert_not_called()
+            response = await self.phone.post(path, json=command)
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json(), {"outcome": "sent"})
+            self.assertEqual((await self.mac.post("/api/mobile/revoke", json={})).status_code, 200)
+            self.assertEqual((await self.phone.post(path, json=command)).status_code, 401)
+            send.assert_called_once_with(command)
+        self.execute.assert_not_called()
+
+    async def test_music_rechecks_revocation_before_returning_data(self):
+        def revoke_during_read(*args):
+            self.mobile.revoke()
+            return {"title": "不应再返回的歌名"}
+
+        self.music.side_effect = self.search.side_effect = revoke_during_read
+        for method, path, body in (("GET", "/api/music", None),
+                                   ("POST", "/api/music/search", {"playlist": "Music", "query": ""})):
+            await self.pair()
+            response = await self.phone.request(method, path, json=body)
+            self.assertEqual(response.status_code, 401)
+            self.assertNotIn("不应再返回的歌名", response.text)
+        self.music.assert_called_once()
+        self.search.assert_called_once()
 
     async def test_subnet_tls_host_and_forwarded_headers(self):
         code = await self.code()

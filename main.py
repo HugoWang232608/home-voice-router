@@ -12,7 +12,7 @@ import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
 from agent.router import Busy, Router
-from agent import preferences
+from agent import music, preferences
 from agent.scheduler import DATABASE, Store, Scheduler, read_tasks
 from agent.timing import active, mark, select, trace
 from agent.memory import split_prompt
@@ -133,6 +133,30 @@ def make_app(cfg, transport=None, *, schedule_path=None, memory_path=None, histo
         if not re.fullmatch(r"[0-9]{1,6}", n) or not 0 < int(n) <= limit or "transfer-encoding" in headers:
             return JSONResponse({"error": "Body size"}, status_code=413)
 
+    def internal(request, *, body=False):
+        headers = request.headers
+        bind = os.getenv("HOME_VOICE_ROUTER_BIND", "127.0.0.1")
+        peer = request.client.host if request.client else ""
+        if peer not in {"127.0.0.1", "::1"} and (peer != bind or request.scope.get("server") != (bind, 8770)):
+            return JSONResponse({"error": "Forbidden"}, status_code=403)
+        if any(k == "forwarded" or k.startswith("x-forwarded-") for k in headers):
+            return JSONResponse({"error": "Forbidden"}, status_code=403)
+        if "origin" in headers or request.scope["query_string"]:
+            return JSONResponse({"error": "Forbidden"}, status_code=403)
+        if len(headers.getlist("authorization")) != 1 or not secrets.compare_digest(
+                headers.get("authorization", "").encode(), ("Bearer " + cfg["token"]).encode()):
+            return JSONResponse({"error": "Unauthorized"}, status_code=401)
+        if "transfer-encoding" in headers:
+            return JSONResponse({"error": "Body size"}, status_code=413)
+        if body:
+            size = headers.get("content-length", "")
+            if (len(headers.getlist("content-length")) != 1 or not re.fullmatch(r"[0-9]{1,6}", size)
+                    or not 0 < int(size) <= 4096):
+                return JSONResponse({"error": "Body size"}, status_code=413)
+        elif "content-length" in headers:
+            return JSONResponse({"error": "Body size"}, status_code=413)
+        return None
+
     @app.post("/v1/playback")
     async def playback(request: Request):
         # Input-only, fixed schema. Never dispatch a chat or a device operation from here.
@@ -187,6 +211,44 @@ def make_app(cfg, transport=None, *, schedule_path=None, memory_path=None, histo
                 await finish_turn(history, turn, peer, current, reply, stats,
                                   round((time.perf_counter() - start)*1000))
         return reply
+
+    @app.get("/v1/music/status")
+    async def music_status(request: Request):
+        error = internal(request)
+        if error is not None:
+            return error
+        # 页面轮询不参与语音计时、历史或设备写入队列。
+        return await music.status(router)
+
+    async def music_body(request, validate):
+        error = internal(request, body=True)
+        if error is not None:
+            return error
+        if (len(request.headers.getlist("content-type")) != 1 or
+                request.headers["content-type"].split(";")[0].strip().lower() != "application/json"):
+            return Response(status_code=415)
+        try:
+            return validate(await request.json())
+        except (ValueError, RecursionError):
+            return Response(status_code=400)
+
+    @app.post("/v1/music/library")
+    async def music_library(request: Request):
+        params = await music_body(request, music.search_params)
+        if isinstance(params, Response):
+            return params
+        try:
+            return await asyncio.to_thread(music.library, *params)
+        except Invalid:
+            return Response(status_code=503)
+
+    @app.post("/v1/music/action")
+    async def music_action(request: Request):
+        body = await music_body(request, music.action_params)
+        if isinstance(body, Response):
+            return body
+        return {"outcome": await music.perform(router, body)}
+
     return app
 
 

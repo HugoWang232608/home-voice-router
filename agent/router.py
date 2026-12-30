@@ -76,6 +76,7 @@ class Router:
         self.lock = asyncio.Lock()
         self.web_lock = asyncio.Lock()
         self.device_lock = DeviceLocks()
+        self.music_revisions = {}
         self.pending = None
         self.scheduler = None
         self.preferences = None

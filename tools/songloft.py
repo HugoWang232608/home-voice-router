@@ -40,10 +40,14 @@ class Track:
         return f"{artist}的《{title}》" if artist else f"《{title}》"
 
 
-def library(name):
+def _database():
     if DB is None or not DB.is_absolute():
         raise Invalid("请设置 HOME_VOICE_ROUTER_SONGLOFT_DB 指向本机曲库的绝对路径。")
-    with closing(sqlite3.connect(DB.as_uri() + "?mode=ro", uri=True, timeout=.25)) as db:
+    return sqlite3.connect(DB.as_uri() + "?mode=ro", uri=True, timeout=.25)
+
+
+def library(name):
+    with closing(_database()) as db:
         rows = db.execute("""SELECT p.id,s.id,s.title,s.artist,s.type,s.is_video
             FROM playlists p JOIN playlist_songs ps ON ps.playlist_id=p.id
             JOIN songs s ON ps.song_id=s.id WHERE p.type='normal' AND p.name=?
@@ -75,6 +79,35 @@ def choose(tracks, query):
     if artist:
         return secrets.choice(artist)
     raise Invalid("本地 Music 歌单里没有匹配到，请说完整歌名或歌手名。")
+
+
+def playlist_counts():
+    """轮询只取合法歌单的编号与数量，空歌单保留，缺失、重名或混合歌单不展示。"""
+    with closing(_database()) as db:
+        rows = db.execute("""SELECT p.name,p.id,COUNT(ps.id),
+                COUNT(CASE WHEN s.type='local' AND NOT s.is_video THEN 1 END)
+            FROM playlists p LEFT JOIN playlist_songs ps ON ps.playlist_id=p.id
+            LEFT JOIN songs s ON s.id=ps.song_id
+            WHERE p.type='normal' AND p.name IN (?,?) GROUP BY p.id,p.name""", PLAYLISTS).fetchall()
+    result = {}
+    for name, ident, count, valid in rows:
+        result[name] = (ident, count) if name not in result and count == valid else None
+    return result
+
+
+def matches(tracks, query):
+    """管理页允许片段搜索，语音点歌仍由 choose 严格匹配。"""
+    if not query:
+        return tracks
+    name = normalize(query)
+    if not name:
+        return []
+    matched = []
+    for track in tracks:
+        title, singer = normalize(track.title or ""), normalize(track.artist or "")
+        if name in title or name in singer or name in (singer + "的" + title, singer + title):
+            matched.append(track)
+    return matched
 
 
 def binding(entry):

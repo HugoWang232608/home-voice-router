@@ -32,6 +32,8 @@ class AdminHTTPTests(Fixtures, unittest.IsolatedAsyncioTestCase):
         self.enterContext(patch("subprocess.run", side_effect=AssertionError("禁止真实服务操作")))
         self.enterContext(patch("httpx.AsyncHTTPTransport.handle_async_request",
                                 side_effect=AssertionError("禁止真实网络")))
+        self.music = self.enterContext(patch.object(admin.admin_music, "status", return_value={"available": False}))
+        self.search = self.enterContext(patch.object(admin.admin_music, "search", return_value={"items": []}))
         self.execute = self.enterContext(patch("tools.control.run", side_effect=AssertionError("禁止设备操作")))
         self.owner = self.enterContext(patch.object(admin, "owner_connection", return_value=True))
         self.services = self.enterContext(patch.object(admin.admin_metrics, "services", return_value=SERVICES))
@@ -117,6 +119,76 @@ class AdminHTTPTests(Fixtures, unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.http.get("/assets/settings.py")).status_code, 404)
         self.restart.assert_not_called()
         self.apply.assert_not_called()
+        self.execute.assert_not_called()
+
+    async def test_read_only_music_and_search(self):
+        self.assertEqual(await self.api("music"), {"available": False})
+        self.music.assert_called_once_with()
+        # 即使播放状态不可用，仍可独立查询两个本地歌单。
+        self.assertEqual(await self.api("music/search", {"playlist": "收藏", "query": ""}), {"items": []})
+        self.search.assert_called_once_with("收藏", "", 1)
+        await self.api("music/search", {"playlist": "Music", "query": "春风", "page": 2})
+        self.search.assert_called_with("Music", "春风", 2)
+        self.execute.assert_not_called()
+
+    async def test_music_rejects_invalid_requests_before_reading(self):
+        body = {"playlist": "Music", "query": ""}
+        self.assertEqual((await self.http.get("/api/music")).status_code, 401)
+        await self.api("music?q=1", expected=403)
+        await self.api("music/search?q=1", body, 403)
+        for changes, status in (({SESSION: "expired"}, 401), ({"Origin": "https://other.invalid"}, 403),
+                                ({"Sec-Fetch-Site": "cross-site"}, 403), ({"Content-Type": "text/plain"}, 403)):
+            response = await self.http.post("/api/music/search", json=body, headers={**self.headers, **changes})
+            self.assertEqual(response.status_code, status)
+        await self.api("music/search", {**body, "query": "x" * 4097}, 413)
+        for invalid in ({"playlist": "Music"}, {**body, "playlist": "其他"}, {**body, "query": None},
+                        {**body, "query": "歌" * 81}, {**body, "device_id": "x"}, {**body, "page": True},
+                        {**body, "page": 0}, {**body, "page": "2"}, {**body, "page": 1, "action": "play"}):
+            with self.subTest(body=invalid):
+                await self.api("music/search", invalid, 400)
+        for path in ("music", "music/play", "music/player/next"):
+            await self.api(path, {"action": "play"}, 404)
+        self.music.assert_not_called()
+        self.search.assert_not_called()
+        self.execute.assert_not_called()
+
+    async def test_music_action_forwards_only_explicit_commands_once(self):
+        revision = "abcd1234" * 4
+        commands = [{"action": op, "revision": revision} for op in ("play", "pause", "previous", "next")]
+        commands.extend({"action": "random", "revision": revision, "playlist": name}
+                        for name in ("Music", "收藏"))
+        commands.extend({"action": "track", "revision": revision, "playlist": name, "selection": "01ef" * 16}
+                        for name in ("Music", "收藏"))
+        with patch.object(admin.admin_music, "action", return_value={"outcome": "sent"}) as send:
+            for command in commands:
+                with self.subTest(command=command):
+                    send.reset_mock()
+                    self.assertEqual(await self.api("music/action", command), {"outcome": "sent"})
+                    send.assert_called_once_with(command)
+        self.execute.assert_not_called()
+
+    async def test_music_action_rejects_invalid_requests_before_dispatch(self):
+        control = {"action": "play", "revision": "a" * 32}
+        track = {**control, "action": "track", "playlist": "Music", "selection": "b" * 64}
+        with patch.object(admin.admin_music, "action", return_value={"outcome": "sent"}) as send:
+            await self.api("music/action?op=play", control, 403)
+            for headers, status in (({"Origin": BASE}, 401), ({SESSION: self.headers[SESSION]}, 403),
+                                    ({**self.headers, "Origin": "https://other.invalid"}, 403),
+                                    ({**self.headers, "Content-Type": "text/plain"}, 403)):
+                response = await self.http.post("/api/music/action", json=control, headers=headers)
+                self.assertEqual(response.status_code, status)
+            for invalid in ({"action": "play"}, {**control, "action": "toggle"}, {**control, "action": []},
+                            {**control, "revision": None}, {**control, "revision": "a" * 31},
+                            {**control, "revision": "A" * 32}, {**control, "device_id": "x"},
+                            {**control, "action": "track"}, {**track, "action": "play"},
+                            {**control, "action": "random"}, {**track, "action": "random"},
+                            {**control, "action": "random", "playlist": "其他"},
+                            {**track, "playlist": "其他"}, {**track, "selection": "b" * 63},
+                            {**track, "selection": "Z" * 64}, {**track, "selection": None},
+                            {**track, "song_id": 1}):
+                with self.subTest(body=invalid):
+                    await self.api("music/action", invalid, 400)
+            send.assert_not_called()
         self.execute.assert_not_called()
 
     async def test_overview_and_device_privacy(self):

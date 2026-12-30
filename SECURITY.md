@@ -13,6 +13,9 @@ the public internet.
   local database. Treat its personal token as an administrator credential.
   Keep `~/.config/home-voice-router/songloft.json` at mode `600`. Revoke the
   dedicated token in Songloft when retiring the integration.
+- Never proxy or forward `/v1/music/*`. These internal Router endpoints check
+  the direct client address and Router token. Only the local console backend
+  should call them.
 - Never commit HA storage, entity registries, `.env` files, API keys, tokens,
   personal paths, or logs.
 - Review `config/permissions.yaml` before connecting a real Home Assistant
@@ -37,6 +40,10 @@ the repository instead of opening a public issue with exploit details.
   Each browser is authorized for up to 90 days from pairing, including
   across restarts. Pair only trusted devices. Revoke a lost device from the local
   console. Disabling phone access revokes all sessions.
+- With Songloft enabled, paired clients can browse local playlists and control
+  the bound speaker within its device permissions. A track's play button
+  immediately replaces the queue. Other playback controls ask for confirmation.
+  Voice confirmation settings apply separately.
 - Keep `~/.local/share/home-voice-router/` private. It may contain structured
   preferences, pending schedules, log files, configuration backups and TLS keys.
   The mobile/sessions.sqlite3 file contains credential digests and device metadata.

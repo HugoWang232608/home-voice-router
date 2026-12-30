@@ -5,7 +5,7 @@ import {mountASR, engineName, seconds} from './asr.js'
 const $ = (s,el=document)=>el.querySelector(s)
 const $$ = (s,el=document)=>[...el.querySelectorAll(s)]
 const html = v => String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
-const menu = {overview:'运行概览',devices:'设备清单',tasks:'定时任务',memory:'长期记忆',preview:'指令调试',asr:'语音识别',history:'对话记录',logs:'运行日志',settings:'系统设置'}
+const menu = {overview:'运行概览',devices:'设备清单',music:'音乐',tasks:'定时任务',memory:'长期记忆',preview:'指令调试',asr:'语音识别',history:'对话记录',logs:'运行日志',settings:'系统设置'}
 const session = $('meta[name=session]').content
 const mode = $('meta[name=access]').content
 const mobilePanel = $('#mobilePanel')
@@ -34,6 +34,7 @@ function toast(text){
 async function api(url, params, audioMode){
   const headers={'X-XiaoAI-Session':session}
   const init={headers,cache:'no-store',signal:AbortSignal.timeout(['settings','restart','asr'].includes(url)?190000:url==='asr/test'?65000:15000)}
+  if(url==='music/action')init.redirect='error'
   if(url==='asr/test'){
     headers['Content-Type']='audio/wav'
     headers['X-XiaoAI-Audio']=audioMode
@@ -290,7 +291,7 @@ function connectPhone(){
           <code>${html(fingerprint)}</code></details>
         <div id="phoneCode" hidden></div>
         ${btn('generate','生成配对码','phone')}
-        ${info('配对后可查看对话记录，管理任务、记忆、识别引擎和系统设置。授权有效期为 90 天，重启后台后仍有效。')}`:
+        ${info('配对后可查看对话记录、控制已绑定的音箱，管理任务、记忆、识别引擎和系统设置。授权有效期为 90 天，重启后台后仍有效。')}`:
         `<p class="detail">${enabled?'局域网服务尚未就绪，请检查主机网络、地址和 HTTPS 端口，稍后刷新。':'手机访问已关闭。本机控制台仍可正常使用。'}</p>`}
       <section id="pairedSection" hidden>
         <h3>已配对设备 <small>每个浏览器独立授权</small></h3>
@@ -365,6 +366,8 @@ async function load(silent=false){
     view.setAttribute('aria-busy','true')
   }
   try {
+    const music=page==='music'?await import('./music.js'):null
+    if(n!==seq)return
     const data=page==='preview'?{}:await api(page)
     if(n!==seq)return
     if(silent && (dialog.open||busy))return
@@ -382,7 +385,8 @@ async function load(silent=false){
       if(dirty&&!window.confirm('刷新会放弃尚未保存的设置，继续吗？'))return
       dirty=false;load()
     }
-    ;({overview,devices,tasks,memory,preview,asr,history:showHistory,logs,settings})[page](data)
+    if(music)disposePage=music.mountMusic(data,{view,api,html,chip,btn,tile,head,empty,fmt,smallBtn,confirmAction,dialog,toast})
+    else ({overview,devices,tasks,memory,preview,asr,history:showHistory,logs,settings})[page](data)
   }catch(err){if(n===seq){loaded=null; failure(err.message)}}
   finally{
     if(n===seq){

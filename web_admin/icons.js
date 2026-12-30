@@ -32,7 +32,13 @@ const paths = {
  light:'M9 18h6m-5 3h4M9 15c0-3-3-3-3-7a6 6 0 1 1 12 0c0 4-3 4-3 7Z',
  wind:'M3 8h10a3 3 0 1 0-3-3m-7 7h16a2 2 0 1 0-2-2M3 16h10a3 3 0 1 1-3 3',
  weather:'M6 20a4 4 0 1 1 1-8 6 6 0 0 1 12 1 3.5 3.5 0 0 1-1.5 7ZM5 3v2M1 8h2M2 5l1 1M7 6l1-1',
- plug:'M6 8h12v4a6 6 0 0 1-12 0ZM9 3v5m6-5v5m-3 10v4'
+ plug:'M6 8h12v4a6 6 0 0 1-12 0ZM9 3v5m6-5v5m-3 10v4',
+ play:'M6 4l13 8-13 8Z',
+ pause:'M6 4h3v16H6ZM15 4h3v16h-3Z',
+ previous:'M5 5v14M19 5 9 12l10 7Z',
+ next:'M19 5v14M5 5l10 7-10 7Z',
+ shuffle:'M3 6h2c6 0 8 12 14 12h2m-3-3 3 3-3 3M3 18h2c2 0 3.5-1.4 5-3.4M14 9.4C15.5 7.4 17 6 19 6h2m-3-3 3 3-3 3',
+ music:'M9 18V5l11-2v13M9 9l11-2M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0ZM20 16a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z'
 }
 export function icon(name,size=18) {
   return '<svg width="'+size+'" height="'+size+'" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="'+(paths[name]||paths.layers)+'"/></svg>'

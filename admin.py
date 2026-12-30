@@ -17,8 +17,10 @@ import admin_asr
 import admin_audio
 import admin_metrics
 import admin_mobile as lan
+import admin_music
 import admin_settings
 from admin_data import AdminData
+from agent import music
 from agent.preview import explain
 from configuration import DIALOGUE, Invalid, PERMISSIONS
 from policy.validator import LABELS, operations
@@ -29,7 +31,7 @@ HOST = "127.0.0.1"
 PORT = 8771
 STATIC = Path(__file__).parent / "web_admin"
 PUBLIC = {"pair.js", "style.css", "logo.svg"}
-FILES = PUBLIC | {"app.js", "asr.js", "history.js", "recorder.js", "icons.js", "speaker.svg", "down.svg"}
+FILES = PUBLIC | {"app.js", "asr.js", "history.js", "music.js", "recorder.js", "icons.js", "speaker.svg", "down.svg"}
 SECURITY = {
     "Cache-Control": "no-store",
     "X-Frame-Options": "DENY",
@@ -117,6 +119,7 @@ def make_app(data=None, *, mobile=None, history=None):
                    "tasks/create": {"text", "revision"}, "tasks/cancel": {"id", "due"},
                    "memory/save": {"slot", "value", "revision"}, "memory/forget": {"slot", "revision"},
                    "history/clear": set(), "history/remove": {"id"}, "history/toggle": {"enabled"},
+                   "music/search": {"playlist", "query"}, "music/action": {"action", "revision"},
                    "settings": {"values", "revision"}, "restart": {"target"},
                    "mobile/code": set(), "mobile/revoke": set(), "mobile/toggle": {"enabled"},
                    "mobile/rename": {"id", "name"}, "mobile/remove": {"id"}, "logout": set()}
@@ -126,7 +129,8 @@ def make_app(data=None, *, mobile=None, history=None):
 
     readers = {"asr": asr_data, "history": history.snapshot,
                "overview": lambda: dashboard(data), "devices": devices, "tasks": data.tasks,
-               "memory": data.memory, "logs": admin_metrics.metrics, "settings": admin_settings.snapshot}
+               "music": admin_music.status, "memory": data.memory, "logs": admin_metrics.metrics,
+               "settings": admin_settings.snapshot}
 
     @app.middleware("http")
     async def guard(request: Request, call_next):
@@ -240,6 +244,15 @@ def make_app(data=None, *, mobile=None, history=None):
         # Router 重启等慢操作可能让读写排队，取得管理锁后再核实本次授权。
         return request.state.mobile and mobile.login(request.cookies.get(lan.COOKIE)) != request.state.login
 
+    async def music_read(request, reader, *args):
+        # 查询播放器期间可以撤销手机授权，无需等待管理写入锁。
+        if revoked(request):
+            return problem("手机授权已失效，请重新配对。", 401)
+        result = await asyncio.to_thread(reader, *args)
+        if revoked(request):
+            return problem("手机授权已失效，请重新配对。", 401)
+        return result
+
     async def history_access(method, *args, write=False):
         # 记录内容只从专用读取接口返回。存储异常也可能包含原文或路径。
         try:
@@ -254,6 +267,8 @@ def make_app(data=None, *, mobile=None, history=None):
             return mobile.status()
         if name not in readers:
             return problem("接口不存在。", 404)
+        if name == "music":
+            return await music_read(request, readers[name])
         if name in ("settings", "memory", "asr", "history"):
             async with lock:
                 if revoked(request):
@@ -302,6 +317,13 @@ def make_app(data=None, *, mobile=None, history=None):
         fields = post_fields[action]
         if action == "asr" and type(body) is dict and "slow_fallback" in body:
             fields = fields | {"slow_fallback"}
+        if action == "music/search" and type(body) is dict and "page" in body:
+            fields = fields | {"page"}
+        if action == "music/action" and type(body) is dict:
+            if body.get("action") == "track":
+                fields = fields | {"playlist", "selection"}
+            elif body.get("action") == "random":
+                fields = fields | {"playlist"}
         if type(body) is not dict or body.keys() != fields:
             return problem("请求字段不匹配。")
         if action.startswith("mobile/"):
@@ -330,9 +352,17 @@ def make_app(data=None, *, mobile=None, history=None):
             if prior:
                 text = f"最近对话历史：\n用户：{prior}\n当前用户：{text}"
             return {"answer": await explain(text)}
+        if action == "music/search":
+            return await music_read(request, admin_music.search, *music.search_params(body))
+        if action == "music/action":
+            music.action_params(body)
+            if lock.locked():
+                return {"outcome": "busy"}
         async with lock:
             if revoked(request):
                 return problem("手机授权已失效，请重新配对。", 401)
+            if action == "music/action":
+                return await asyncio.to_thread(admin_music.action, body)
             if action.startswith("memory/"):
                 await asyncio.to_thread(check_memory)
             if action == "history/clear":
