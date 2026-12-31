@@ -10,8 +10,8 @@
 OH2P 固件的小爱音箱写的。音箱端由
 [xiaoai-agent](https://github.com/stevenjoezhang/xiaoai-agent) 负责唤醒、录音、
 调用语音识别（ASR）和语音合成（TTS），并把识别出的话按 OpenAI Chat Completions 协议发给本路由器。
-路由器判断该走本地规则还是大模型，再经 Home Assistant（HA-MCP）查询或控制
-设备，最后把要播报的内容返回给音箱。
+路由器优先匹配本地规则，按需查询或控制 Home Assistant 设备，也可调用大模型。
+[查看从提问到播报的流程图](#从提问到播报)。
 
 ## 控制台预览
 
@@ -87,6 +87,43 @@ OH2P 固件的小爱音箱写的。音箱端由
 
 ## 架构
 
+### 从提问到播报
+
+音箱先把录音交给语音识别服务，再将文字发到 Router 的 `POST /v1/chat/completions`。
+文字客户端可以跳过识别，直接请求同一接口。下图展示四种常见路径。
+
+```mermaid
+flowchart TD
+    voice["音箱调用语音识别服务"] -->|识别文本| route(["Router 判断请求类型"])
+    client["文字客户端"] -->|直接提问| route
+    route -->|现在几点| clock["读取主机时钟"]
+    route -->|今天天气| weather["通过 HA-MCP<br/>读取天气传感器"]
+    route -->|打开空调| check["校验权限和参数<br/>按需等待确认"]
+    route -->|复杂问题| model["DeepSeek（可选）"]
+    model -->|候选操作| check
+    check -->|允许执行| device["通过 HA-MCP 控制设备<br/>按需回读状态"]
+    clock --> reply(["Router 返回文字回复"])
+    weather --> reply
+    device --> reply
+    model -->|问答或检索结果| reply
+    reply --> speech["音箱合成语音并播报"]
+    reply --> screen["文字客户端显示结果"]
+    classDef router fill:#0F766E,stroke:#115E59,color:#FFFFFF
+    classDef home fill:#E0F2FE,stroke:#0284C7,color:#0C4A6E
+    classDef optional fill:#F3E8FF,stroke:#9333EA,color:#581C87
+    classDef endpoint fill:#F1F5F9,stroke:#64748B,color:#1E293B
+    class voice,client,speech,screen,clock endpoint
+    class route,reply router
+    class weather,check,device home
+    class model optional
+```
+
+- **查天气**时，如果[七项传感器读数](docs/usage.md#天气和批量查询)齐全且格式匹配，Router 直接组织播报，无需调用模型。
+- **控制设备**时，模型只能提出操作建议。Router 会检查设备、权限和参数，按[确认规则](docs/usage.md#语音确认与回读)决定是否等待用户确认。联网搜索无法调用设备工具。
+
+<details>
+<summary>展开查看组件、端口和工具名称</summary>
+
 ```text
 语音前端 / HTTP 客户端
         │  POST /v1/chat/completions (Bearer token, stream=false)
@@ -103,6 +140,8 @@ OH2P 固件的小爱音箱写的。音箱端由
         │    └─ 由前端提供的原生工具（get_weather、get_current_time）
         └─ HA-MCP 客户端 ──► Home Assistant
 ```
+
+</details>
 
 ## 快速开始
 

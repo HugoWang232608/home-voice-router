@@ -30,12 +30,43 @@ class BatchWeather(unittest.IsolatedAsyncioTestCase):
             t = timing.active.get()
             result = await self.router.turn({"messages": [{"role": "user", "content": "今天天气怎么样"}]})
         text = result["choices"][0]["message"]["content"]
+        self.assertTrue(text.startswith("现在是阴天，室外温度零下2.5度，"), text)
         for part in ("零下2.5度", "60%", "阴", "7.4公里", "森林火险蓝色预警 (共3条)", "寒冷", "良，指数88"):
             self.assertIn(part, text)
         self.assertEqual(t.route, "sensor")
         self.router.summarize.assert_not_called()
         self.read.assert_awaited_once()
         self.assertEqual(self.read.await_args.args[1]["entity_id"], list(self.rows))
+
+    async def test_weather_separates_sky_from_outdoor_temperature(self):
+        for sky, prefix in (("阴", "现在是阴天"), ("阴天", "现在是阴天"), ("阴转小雨", "现在阴转小雨"),
+                            ("晴", "现在是晴天"), ("多云", "现在多云")):
+            with self.subTest(sky=sky):
+                self.rows["sensor.test_2"]["state"] = sky
+                result = await self.router.sensor_speech(self.plan, "天气")
+                text = result["choices"][0]["message"]["content"]
+                self.assertTrue(text.startswith(prefix + "，室外温度零下2.5度，"), text)
+                self.assertNotIn("外阴", text)
+        self.router.summarize.assert_not_called()
+
+    async def test_weather_model_wording(self):
+        self.rows["sensor.test_2"]["state"] = "Overcast"
+        self.router.summarize.return_value = "现在室外阴，气温零下3度。"
+        result = await self.router.sensor_speech(self.plan, "天气")
+        self.assertEqual(result["choices"][0]["message"]["content"], "现在天气为阴，气温零下3度。")
+
+        self.router.summarize.return_value = "请将温度计放在室外阴凉处。"
+        result = await self.router.sensor_speech(self.plan, "天气")
+        self.assertEqual(result["choices"][0]["message"]["content"], self.router.summarize.return_value)
+
+    async def test_native_weather_wording(self):
+        self.router.llm = AsyncMock(return_value={"content": "明天室外阴转小雨，建议带伞。"})
+        result = await self.router.native_result([
+            {"role": "user", "content": "明天天气怎么样"},
+            {"role": "assistant", "tool_calls": [{"id": "a", "function": {"name": "get_weather"}}]},
+            {"role": "tool", "tool_call_id": "a", "content": "阴转小雨"},
+        ])
+        self.assertEqual(result["choices"][0]["message"]["content"], "明天天气为阴转小雨，建议带伞。")
 
     async def test_invalid_rows(self):
         self.rows["sensor.test_0"]["entity_id"] = "sensor.other"

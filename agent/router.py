@@ -48,6 +48,11 @@ def plain(text):
     return re.sub(r"\s+", " ", text).strip()
 
 
+def weather_wording(text):
+    # 只改模型播报中的天气描述，保留“室外阴凉处”等非天气用法。
+    return re.sub(r"室外阴(?=天|转|有|间|到|\W|$)", "天气为阴", text)
+
+
 def finish(speaker):
     if not speaker:
         return completion(DIALOGUE["goodbye"])
@@ -177,7 +182,12 @@ class Router:
             text = None
         if not text:
             timing.mark("partial", result.stage or "model")
-        return completion(plain(text) if text else result.text)
+            return completion(result.text)
+        answer = plain(text)
+        weather_device = INTENTS["sensor_queries"].get("天气预报", {}).get("device")
+        if weather_device and plan and plan[0].entry.parent == weather_device:
+            answer = weather_wording(answer)
+        return completion(answer)
 
     @timing.measure("llm")
     async def llm(self, messages, tools):
@@ -399,7 +409,10 @@ class Router:
             raise Invalid("本机记忆不通过原生工具执行。")
         seq[0] = {"role": "user", "content": current}
         reply = await self.llm(seq, [])
-        return completion(plain((reply or {}).get("content") or "没有查到结果。"))
+        answer = plain((reply or {}).get("content") or "没有查到结果。")
+        if calls[0]["function"]["name"] == "get_weather":
+            answer = weather_wording(answer)
+        return completion(answer)
 
     async def handle_memory(self, current, speaker):
         timing.select("memory")

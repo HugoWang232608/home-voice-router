@@ -62,9 +62,11 @@ def weather(plan, rows):
     temp, humidity, sky, wind, alert, index, air = values
     if re.search("[a-zA-Z]", sky + index + air + alert):
         return None
+    # “室外”只修饰温度，避免它和以“阴”开头的天气连读。
+    condition = {"阴": "是阴天", "阴天": "是阴天", "晴": "是晴天", "晴天": "是晴天"}.get(sky, sky)
     temp = temp.replace("-", "零下")
     air = re.sub(r"\s*[（(](\d+)[）)]$", r"，指数\1", air)
-    return (f"现在室外{sky}，{temp}度，湿度{humidity}%，风速每小时{wind}公里，{index}。"
+    return (f"现在{condition}，室外温度{temp}度，湿度{humidity}%，风速每小时{wind}公里，{index}。"
             f"空气质量{air}。{alert.rstrip('。')}。")
 
 def describe(dev, row):
