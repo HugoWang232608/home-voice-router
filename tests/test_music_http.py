@@ -62,7 +62,7 @@ class MusicHTTPTests(Fixtures, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(request.headers["Authorization"], "Bearer private-t")
         if request.method == "POST":
             endpoint = request.url.path.rsplit("/", 1)[-1]
-            self.assertIn(endpoint, ("play", "previous", "next", "toggle"))
+            self.assertIn(endpoint, ("play", "previous", "next", "toggle", "stop"))
             self.assertEqual(str(request.url), songloft.API + "/player/" + endpoint)
             self.writes.append((endpoint, json.loads(request.content)))
             if self.write_timeout:
@@ -297,7 +297,7 @@ class MusicHTTPTests(Fixtures, unittest.IsolatedAsyncioTestCase):
         control = {"action": "next", "revision": "a" * 32}
         track = {**control, "action": "track", "playlist": "Music", "selection": "b" * 64}
         random = {**control, "action": "random", "playlist": "Music"}
-        for body in ({}, [], {"action": "pause"}, {**control, "action": "toggle"},
+        for body in ({}, [], {"action": "pause"}, {**control, "action": "toggle"}, {**control, "action": "stop"},
                      {**control, "action": "random"}, {**random, "playlist": "其他"},
                      {**random, "selection": "a" * 64}, {**random, "song_id": 1}, {**random, "query": "春"},
                      {**control, "revision": "A" * 32}, {**control, "revision": None},
@@ -322,6 +322,19 @@ class MusicHTTPTests(Fixtures, unittest.IsolatedAsyncioTestCase):
         await self.app.state.router.turn({"messages": [{"role": "user", "content": DIALOGUE["confirm"]}]})
         await self.submit(body, "stale")
         self.assertEqual([name for name, _ in self.writes], ["next", "previous"])
+
+    @patch.dict(DIALOGUE, confirm_writes=False)
+    async def test_voice_stop_invalidates_web_controls_even_on_timeout(self):
+        self.authorize()
+        for timeout in (False, True):
+            self.write_timeout = timeout
+            old = await self.command("pause")
+            self.writes.clear()
+            response = await self.http.post("/v1/chat/completions", json={
+                "messages": [{"role": "user", "content": "停止播放"}]})
+            self.assertIn("未确认" if timeout else "已发送停止播放", response.json()["choices"][0]["message"]["content"])
+            await self.submit(old, "stale")
+            self.assertEqual(self.writes, [("stop", {"account_id": "private-a", "device_id": "private-d"})])
 
     async def test_expired_confirmation_and_rebinding(self):
         self.authorize()

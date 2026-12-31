@@ -18,6 +18,7 @@ from tools import control, discovery, songloft
 
 CONTROLS = {
     "下一首": ("next", "下一首"), "换一首": ("next", "下一首"), "上一首": ("prev", "上一首"),
+    "停止播放": ("stop", "停止播放"), "停止音乐": ("stop", "停止播放"),
     "暂停音乐": ("pause", "暂停音乐"), "暂停播放": ("pause", "暂停音乐"),
     "继续播放": ("play", "继续播放"), "继续播放音乐": ("play", "继续播放"),
 }
@@ -72,7 +73,13 @@ def _command(kind, track, raw, counts):
         return None, {}
     if kind != "pause" and not _playlist(raw, counts):
         raise Invalid("请先播放本地 Music 或收藏歌单。")
-    return {"play": "toggle", "pause": "toggle", "prev": "previous", "next": "next"}[kind], {}
+    return {"stop": "stop", "play": "toggle", "pause": "toggle", "prev": "previous", "next": "next"}[kind], {}
+
+
+def _check_stop(entry):
+    # Songloft 独立停止队列，不调用 HA 的 media_stop。部分音箱只声明播放和暂停能力。
+    if not {"play", "pause"}.issubset(operations(entry)):
+        raise Invalid("停止本地歌单需要音箱的播放和暂停权限。")
 
 
 async def _send_once(router, client, endpoint, body):
@@ -107,7 +114,12 @@ async def handle(router, cat, command, speaker):
             if kind == "find":
                 return "曲库里有" + track.label + "。"
         key = followup.primary("智能音箱", cat)
-        action, = followup.plan(cat, key, "play" if track else kind)
+        if kind == "stop":
+            _check_stop(cat[key])
+            # 使用独立的 stop 确认策略，不继承 play 或 pause 的免确认设置。
+            action = Request(key, cat[key], "stop")
+        else:
+            action, = followup.plan(cat, key, "play" if track else kind)
         label = "播放" + track.label if track else query
         confirm = router.needs_confirmation([action], local=True)
         if router.preview:
@@ -134,8 +146,11 @@ async def send(router, playback):
     writing = False
     try:
         async with router.device_lock.hold([action.entry.owner]):
-            control.resolve(action)
-            action.service()
+            entry = control.resolve(action)
+            if kind == "stop":
+                _check_stop(entry)
+            else:
+                action.service()
             cfg = songloft.binding(action.entry)
             target = {"account_id": playback.account_id, "device_id": playback.device_id}
             if any(cfg[k] != v for k, v in target.items()):
@@ -148,12 +163,18 @@ async def send(router, playback):
                 raw, counts = {}, {}
                 if not track:
                     raw = await songloft.api(client, "/player/status", params=target)
+                    if kind == "stop" and raw.get("state") in ("idle", "stopped"):
+                        return "Songloft 当前没有正在播放或暂停的歌单。"
                     if kind != "pause":
                         counts = await asyncio.to_thread(songloft.playlist_counts)
                 endpoint, fields = _command(kind, track, raw, counts)
                 if not endpoint:
                     return "已经在播放了。" if kind == "play" else "已经暂停了。"
-                control.resolve(action)
+                entry = control.resolve(action)
+                if kind == "stop":
+                    _check_stop(entry)
+                if songloft.binding(entry) != cfg:
+                    raise Invalid("音箱绑定已变化，本次没有操作。")
                 writing = True
                 await _send_once(router, client, endpoint, {**target, **fields})
                 timing.mark("sent")
